@@ -28,12 +28,24 @@ spec:
       {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.app.workbookChromium }}
+      volumes:
+        - name: workbook-tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi
+      {{- end }}
       containers:
         - name: middleware
           image: "{{ include "openvizpilot.imageRepository" . }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          {{- if .Values.app.workbookChromium }}
+          volumeMounts:
+            - name: workbook-tmp
+              mountPath: /tmp
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.containerPort }}
@@ -59,6 +71,10 @@ spec:
             {{- end }}
             {{- with .Values.app.scopeModel }}
             - name: OVP_SCOPE_MODEL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.app.workbookChromium }}
+            - name: OVP_WORKBOOK_CHROMIUM
               value: {{ . | quote }}
             {{- end }}
             {{- with .Values.app.publicUrl }}

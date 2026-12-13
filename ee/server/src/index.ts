@@ -936,6 +936,7 @@ export function createTableauAdminRoute(service: TableauService | null, _logger?
       oidcReady: access.oidcReady,
       eas: null,
       secretKeyConfigured: Boolean(process.env.OVP_SECRET_KEY),
+      workbookBrowserInstalled: false,
     });
   });
   app.put('/', (c) => c.json({ error: 'Enterprise-Freigabe tableauServer und sso erforderlich.', code: 'license_required' }, 402));

@@ -215,27 +215,27 @@ Skizze: `docs/images/ui/<datei>.png`
 ### 6.1 Layout
 
 * Sidebar links (`--graphite`) mit Gruppen, Workspace rechts mit Gruppen-Label + h1
-* Mobil: Sidebar → `<select>` (`#admin-navigation`), Breakpoint `TODO` px
+* Mobil: Sidebar → `<select>` (`#admin-navigation`), Breakpoint 680 px
 * Enterprise-Bereiche: Badge `EE` in der Navigation, `Enterprise` im Titel
 
 ### 6.2 Navigation
 
 | Gruppe | Bereich | Anker | EE | Zweck (ein Satz) |
 |---|---|---|---|---|
-| Einrichtung | Übersicht | `#overview-admin` | | `TODO` |
-| | Lizenz & Aktivierung | `#license-admin` | | `TODO` |
-| | Anmeldung | `#auth-admin` | | `TODO` |
-| | Tableau Server | `#tableau-server-admin` | ✓ | `TODO` |
-| | Modelle | `#models-admin` | | `TODO` |
-| Zugriff | Benutzer & Zugriff | `#users-admin` | | `TODO` |
-| | MCP-Quellen | `#mcp-admin` | ✓ | `TODO` |
-| Inhalte | Slash-Befehle | `#commands-admin` | | `TODO` |
-| | Dashboard-Analysen | `#playbooks-admin` | | `TODO` |
-| | Kennzahlen | `#metrics-admin` | | `TODO` |
-| Betrieb | Tableau-Extension | `#extension-admin` | | `TODO` |
-| | Nutzung | `#usage-admin` | | `TODO` |
-| | Watch | `#watch-admin` | ✓ | `TODO` |
-| | Serverzugriffe | `#tableau-audit-admin` | ✓ | `TODO` |
+| Verwaltung | Übersicht | `#overview-admin` | | Einrichtung und Modellnutzung prüfen |
+| | Lizenz & Aktivierung | `#license-admin` | | Lizenz verwalten und Version prüfen |
+| | Anmeldung | `#auth-admin` | | Anmeldeverfahren und öffentliche URL festlegen |
+| | Benutzer & Zugriff | `#users-admin` | | Konten und Freigaben verwalten |
+| Daten & KI | Tableau Server | `#tableau-server-admin` | ✓ | Verbindung, Sites und Dashboard-Zuordnung konfigurieren |
+| | MCP-Quellen | `#mcp-admin` | ✓ | Externe Quellen anbinden |
+| | Modelle | `#models-admin` | | Endpunkt und Modellauswahl festlegen |
+| | Kennzahlen | `#metrics-admin` | | Kennzahlen definieren |
+| Dashboard | Tableau-Extension | `#extension-admin` | | Manifest herunterladen |
+| | Dashboard-Analysen | `#playbooks-admin` | | Analysen je Dashboard einrichten |
+| | Slash-Befehle | `#commands-admin` | | Zentrale Befehle bearbeiten |
+| Betrieb | Nutzung | `#usage-admin` | | Anonyme Statistiken auswerten |
+| | Watch | `#watch-admin` | ✓ | Beobachtungen verwalten |
+| | Serverzugriffe | `#tableau-audit-admin` | ✓ | Zugriffsprotokoll prüfen |
 
 Ohne Enterprise-Lizenz: EE-Bereiche `TODO` (ausblenden / sichtbar mit Hinweis + Link zu Lizenz).
 

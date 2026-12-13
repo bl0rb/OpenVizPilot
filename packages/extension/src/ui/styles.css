@@ -1148,3 +1148,13 @@ body {
   font-size: 12px;
   line-height: 1.4;
 }
+
+.ovp-chart {
+  display: block;
+  width: 100%;
+  max-width: 460px;
+  margin: 12px 0;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  border-radius: 10px;
+}
+.ovp-chart text { font-family: inherit; font-size: 12px; fill: currentColor; }

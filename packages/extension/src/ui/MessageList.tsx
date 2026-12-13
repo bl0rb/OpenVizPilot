@@ -2,6 +2,7 @@ import { describeAction, t, type DashboardAction } from '@openvizpilot/shared';
 import { WatchProposalCard, type WatchRuleProposal } from '@openvizpilot/ee/extension';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { buildMarkdownExport, type ChatItem } from './items';
+import { addCharts } from './charts';
 import { renderMarkdown } from './markdown';
 import { Icon } from './icons';
 
@@ -307,6 +308,7 @@ export function MessageList(props: {
                   ) : (
                     <div
                       class="markdown"
+                      ref={node => { if (node && finished) addCharts(node); }}
                       // eslint-disable-next-line react/no-danger — Output läuft durch DOMPurify
                       dangerouslySetInnerHTML={{ __html: renderMarkdown(item.text) }}
                     />

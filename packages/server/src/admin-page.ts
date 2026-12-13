@@ -9,7 +9,7 @@
  * — nie in der URL (siehe Datenschutz-Regel: keine Secrets in URLs/Logs).
  */
 import { mcpAdminScript, mcpAdminSection, mcpAdminStyles, tableauAdminScript, tableauAdminSection, tableauAdminStyles, tableauAuditSection, watchAdminScript, watchAdminSection, watchAdminStyles } from '@openvizpilot/ee/server';
-import { ChartNoAxesCombined, Download, Eye, KeyRound, LayoutDashboard, ListChecks, LockKeyhole, LockKeyholeOpen, LogIn, LogOut, Network, RefreshCw, Ruler, Save, ScrollText, Server, Settings, Terminal, Trash2, Users, type IconNode } from 'lucide';
+import { Globe, ArrowDownToLine, ArrowUpFromLine, Bot, ChevronRight, Clock3, MessagesSquare, TriangleAlert, ChartNoAxesCombined, Download, Eye, KeyRound, LayoutDashboard, ListChecks, LockKeyhole, LockKeyholeOpen, LogIn, LogOut, Network, RefreshCw, Ruler, Save, ScrollText, Server, Settings, Terminal, Trash2, Users, type IconNode } from 'lucide';
 import { adminFont } from './admin-font';
 
 const adminLogo = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
@@ -31,6 +31,40 @@ const adminLogo = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
 function adminIcon(nodes: IconNode): string {
   return `<svg class="ui-icon" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${nodes.map(([tag, attributes]) => `<${tag} ${Object.entries(attributes).map(([name, value]) => `${name}="${value}"`).join(' ')} />`).join('')}</svg>`;
 }
+
+// Sidebar und mobile Auswahl verwenden dieselben Ziele, Titel und Gruppen.
+const navigation: { group: string; links: [string, string, IconNode, boolean?][] }[] = [
+  { group: 'Verwaltung', links: [
+    ['overview', 'Übersicht', ListChecks],
+    ['license', 'Lizenz &amp; Aktivierung', KeyRound],
+    ['auth', 'Anmeldung', LogIn],
+    ['users', 'Benutzer &amp; Zugriff', Users],
+  ] },
+  { group: 'Daten &amp; KI', links: [
+    ['tableau-server', 'Tableau Server', Server, true],
+    ['mcp', 'MCP-Quellen', Network, true],
+    ['models', 'Modelle', Settings],
+    ['metrics', 'Kennzahlen', Ruler],
+  ] },
+  { group: 'Dashboard', links: [
+    ['extension', 'Tableau-Extension', Download],
+    ['playbooks', 'Dashboard-Analysen', LayoutDashboard],
+    ['commands', 'Slash-Befehle', Terminal],
+  ] },
+  { group: 'Betrieb', links: [
+    ['usage', 'Nutzung', ChartNoAxesCombined],
+    ['watch', 'Watch', Eye, true],
+    ['tableau-audit', 'Serverzugriffe', ScrollText, true],
+  ] },
+];
+
+const sidebarLinks = navigation.map(({ group, links }) => `<p class="nav-group">${group}</p>` +
+  links.map(([id, label, icon, ee]) => `<a href="#${id}-admin"${id === 'overview' ? ' aria-current="page"' : ''}>${adminIcon(icon)}${label}${ee ? ' <span class="nav-ee">EE</span>' : ''}</a>`).join('')
+).join('');
+const mobileOptions = navigation.map(({ group, links }) => `<optgroup label="${group}">` +
+  links.map(([id, label, , ee]) => `<option value="${id}-admin"${ee ? ' data-ee="true"' : ''}${id === 'tableau-server' ? ' data-title="Tableau-Verbindung"' : ''}>${label}</option>`).join('') +
+  '</optgroup>'
+).join('');
 
 export const adminPageHtml = `<!doctype html>
 <html lang="de">
@@ -228,7 +262,51 @@ export const adminPageHtml = `<!doctype html>
   .kpi > button { align-self: flex-start; margin-top: 0.4rem; }
   .kpi .status-detail:empty { display: none; }
   .overview-heading:first-of-type { margin-top: 0.5rem; }
-  #overview-llm-models { max-width: 640px; }
+  .workspace > section:not(#overview-admin), .overview-panel, #overview-llm .kpi, #gate {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 2px 5px #1a1f3605;
+  }
+  .workspace > section:not(#overview-admin) { padding: clamp(1rem, 2.2vw, 2rem); }
+  #overview-admin { padding: 0; container-type: inline-size; }
+  .overview-bar { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; }
+  .overview-bar h3 { font-size: 15px; margin: 0; }
+  .overview-bar a { color: var(--accent-hover); text-decoration: none; font-size: 13px; font-weight: 550; }
+  .overview-bar a:hover { text-decoration: underline; }
+  #overview-llm { grid-template-columns: repeat(6,minmax(0,1fr)); margin: 0.85rem 0 1.25rem; }
+  #overview-llm .kpi { padding: 1rem; gap: 0.4rem; }
+  #overview-llm .ui-icon { order: -2; color: var(--accent-hover); margin-bottom: 0.3rem; }
+  #overview-llm .kpi-value { margin-top: auto; font-size: 23px; line-height: 1.25; letter-spacing: -0.035em; }
+  .overview-panel { margin-bottom: 1.25rem; }
+  .overview-panel > .overview-bar, .overview-panel > summary { padding: 1rem 1.25rem; }
+  .overview-panel > summary { cursor: pointer; font-weight: 550; }
+  #overview-llm-models { margin: 0; }
+  #overview-list { display: block; margin: 0; }
+  #overview-list .status-row { display: grid; grid-template-columns: minmax(155px, 23%) 1fr auto 20px; align-items: center; gap: 1rem; padding: 1rem 1.25rem; position: relative; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; }
+  #overview-list .status-row:hover, #overview-list .status-row:focus-within { background: #635bff08; }
+  #overview-list .status-name { display: flex; align-items: center; gap: 0.7rem; font-weight: 550; color: var(--text); font-size: 13px; }
+  #overview-list .status-name .ui-icon { color: var(--text-muted); }
+  #overview-list .status-detail { order: 0; font-size: 13px; }
+  #overview-list .status-chip { order: 1; }
+  #overview-list .status-link { order: 2; margin: 0; color: var(--text-muted); }
+  #overview-list .status-link::after { content: ''; position: absolute; inset: 0; }
+  #overview-list .status-link:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #overview-count { font-size: 12px; color: var(--text-muted); }
+  @container (max-width: 900px) {
+    #overview-llm { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  }
+  @container (max-width: 700px) {
+    #overview-list .status-row { grid-template-columns: 1fr auto 18px; gap: 0.35rem 0.6rem; padding: 0.9rem 1rem; }
+    #overview-list .status-detail { grid-column: 1 / -1; order: 3; }
+  }
+  @container (max-width: 480px) {
+    #overview-llm { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    #overview-llm .kpi { padding: 0.8rem; }
+  }
+  @container (max-width: 340px) {
+    #overview-list .status-row { grid-template-columns: 1fr auto; }
+    #overview-list .status-name { grid-column: 1; }
+    #overview-list .status-link { grid-column: 2; grid-row: 1; }
+    #overview-list .status-chip { grid-column: 1 / -1; margin-top: 0.2rem; }
+  }
   .view-badge { display: inline-block; margin-left: 0.6rem; font-size: 11px; font-weight: 600; color: #4a35d6; background: #eeedff; border-radius: 4px; padding: 4px 7px; vertical-align: middle; }
   /* Nummerierte Einrichtungsschritte (Single Sign-On). */
   .setup-flow { list-style: none; counter-reset: setup-step; margin: 1rem 0 0; padding: 0; }
@@ -265,7 +343,7 @@ export const adminPageHtml = `<!doctype html>
   .total-turns { font-size: 1.6rem; font-weight: 600; color: var(--accent); }
   .stats-heading { font-size: 0.85rem; margin: 1rem 0 0.25rem; color: var(--text-muted); letter-spacing: 0; }
   th.num, td.num { text-align: right; }
-  #gate { max-width: 420px; margin: 5rem auto; padding: 2rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+  #gate { max-width: 440px; margin: clamp(2rem, 10vh, 7rem) auto; padding: 2rem; box-shadow: 0 16px 48px #1a1f360c; }
   #gate .row { justify-content: center; margin-top: 0.75rem; }
   #gate .row > label { width: 100%; }
   #app { display: none; }
@@ -274,27 +352,32 @@ export const adminPageHtml = `<!doctype html>
   ${watchAdminStyles}
   [hidden] { display: none !important; }
   .ui-icon { flex: 0 0 18px; vertical-align: middle; }
-  .masthead { min-height: 72px; padding: 0 2rem; background: var(--graphite); color: #e7e9f2; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+  .masthead { min-height: 64px; padding: 0.65rem 1.75rem; border-bottom: 1px solid #ffffff1a; background: var(--graphite); color: #e7e9f2; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
   .brand { display: flex; align-items: center; gap: 0.75rem; font-size: 18px; font-weight: 700; }
   .brand img { width: 34px; height: 34px; }
   .brand-origin { font-size: 12px; font-weight: 400; color: #a1a8c0; border-left: 1px solid #343847; padding-left: 1rem; }
-  .masthead-label { font-size: 12px; color: #a1a8c0; overflow-wrap: anywhere; }
+  .masthead-label { font-size: 13px; color: #d7dbea; overflow-wrap: anywhere; }
   #admin-identity::before { content: '·'; margin: 0 0.4rem; }
-  .admin-shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: calc(100vh - 72px); }
-  .sidebar { background: var(--surface); border-right: 1px solid var(--border); padding: 2rem 1rem 1.25rem; display: flex; flex-direction: column; gap: 1.5rem; }
-  /* Abstand = Höhe von #logout plus Sidebar-gap: Sonst schiebt die sticky Navigation am Seitenende ihre letzten Einträge über „Abmelden“. */
-  /* Höher als das Fenster scrollt die Navigation selbst. Das Padding hält den Fokusring im Scrollbereich (6px = 3px Ring + 3px Abstand), das negative Margin die Links an ihrer Stelle. */
-  .sidebar nav { position: sticky; top: 1.5rem; margin: 0 -6px calc(42px + 1.5rem); padding: 0 6px 6px; max-height: calc(100vh - 3rem); overflow-y: auto; scroll-padding-block: 6px; }
-  .nav-group { margin: 1.5rem 0 0.5rem; padding: 0 0.75rem; font-size: 11px; font-weight: 600; color: var(--text-muted); }
+  .admin-shell { display: grid; grid-template-columns: 244px minmax(0, 1fr); min-height: calc(100dvh - 64px); }
+  .sidebar { background: var(--graphite); color: #d7dbea; padding: 1rem; display: flex; flex-direction: column; gap: 1rem; }
+  @media (min-width: 681px) {
+    .masthead { position: sticky; top: 0; z-index: 4; }
+    .sidebar { position: sticky; top: 64px; height: calc(100dvh - 64px); }
+    html { scroll-padding-top: 80px; }
+  }
+  .sidebar nav { min-height: 0; margin: 0 -6px; padding: 6px; overflow-y: auto; scroll-padding-block: 6px; scrollbar-width: thin; scrollbar-color: #44495e transparent; }
+  .nav-group { margin: 1.15rem 0 0.35rem; padding: 0 0.75rem; font-size: 10px; text-transform: uppercase; letter-spacing: 0.12em; font-weight: 650; color: #9da6c0; }
   .nav-group:first-child { margin-top: 0; }
-  .sidebar a { min-height: 42px; display: flex; align-items: center; gap: 0.7rem; margin: 0.2rem 0; padding: 0.6rem 0.75rem; color: var(--text-muted); border-radius: 6px; text-decoration: none; font-size: 13px; font-weight: 500; }
-  .sidebar a:hover { background: var(--bg); color: var(--text); }
-  .sidebar a[aria-current="page"] { background: #eeedff; color: #4a35d6; box-shadow: inset 3px 0 var(--accent); }
-  .nav-ee { margin-left: auto; font-size: 10px; font-weight: 700; }
-  #logout { display: flex; align-items: center; gap: 0.7rem; margin-top: auto; color: var(--text-muted); background: transparent; border: 0; text-align: left; min-height: 42px; }
-  .workspace { min-width: 0; width: 100%; max-width: 1280px; padding: 2rem 3rem 4rem; }
-  .workspace-heading { border-bottom: 1px solid var(--border); padding-bottom: 1.5rem; margin-bottom: 0.25rem; }
-  .workspace-heading p { margin: 0 0 0.5rem; color: var(--text-muted); font-size: 12px; }
+  .sidebar a, #logout { display: flex; align-items: center; gap: 0.7rem; color: inherit; font-size: 13px; font-weight: 500; border-radius: 8px; padding: 0.5rem 0.75rem; min-height: 38px; }
+  .sidebar a { margin: 2px 0; text-decoration: none; }
+  .sidebar a:hover, #logout:hover { background: #242938; color: white; }
+  .sidebar a[aria-current="page"] { background: #5146de; color: white; }
+  .sidebar :focus-visible { outline-color: #bab7ff; }
+  .nav-ee { margin-left: auto; font-size: 10px; font-weight: 600; padding: 0 5px; border: 1px solid #ffffff3d; border-radius: 4px; }
+  #logout { margin-top: auto; background: transparent; border: 0; }
+  .workspace { min-width: 0; width: 100%; max-width: 1380px; margin-inline: auto; padding: 2rem clamp(1.5rem, 3.5vw, 4rem) 4rem; }
+  .workspace-heading { margin-bottom: 1.5rem; }
+  .workspace-heading p { margin: 0 0 0.2rem; color: var(--text-muted); font-weight: 500; font-size: 12px; }
   .workspace-heading h1 { font-size: 28px; line-height: 1.3; font-weight: 650; margin: 0; overflow-wrap: anywhere; }
   .workspace h2 { font-size: 18px; line-height: 1.4; font-weight: 600; }
   .workspace h2 small { font-size: 11px; font-weight: 600; color: #4a35d6; background: #eeedff; border-radius: 4px; padding: 4px 7px; margin-left: 6px; vertical-align: middle; }
@@ -343,13 +426,13 @@ export const adminPageHtml = `<!doctype html>
     .admin-shell { display: block; min-height: calc(100vh - 64px); }
     .sidebar { padding: 0.75rem 1rem; border-right: 0; border-bottom: 1px solid var(--border); flex-direction: row; align-items: center; gap: 0.5rem; }
     .sidebar nav { display: none; }
-    .mobile-navigation { display: block; flex: 1; min-width: 0; min-height: 42px; }
+    .mobile-navigation { color: var(--text); display: block; flex: 1; min-width: 0; min-height: 42px; }
     #logout { margin: 0; padding: 0.5rem; }
     #logout span { display: none; }
     .workspace { padding: 1.5rem 1rem 3rem; }
     .workspace input:not([type="checkbox"]), .workspace textarea, .workspace select, #gate input, dialog input, dialog select, dialog textarea { font-size: 16px; }
     .workspace-heading h1 { font-size: 24px; }
-    .workspace-heading { padding-bottom: 1.25rem; }
+    .workspace-heading { margin-bottom: 1rem; }
     #mcp-admin .mcp-entry { padding: 1rem; }
     #gate { margin: 2rem 1rem; padding: 1.5rem; }
     #commands-table, #playbook-commands-table { min-width: 680px; }
@@ -417,66 +500,49 @@ export const adminPageHtml = `<!doctype html>
     <div class="admin-shell">
     <aside class="sidebar">
       <nav aria-label="Administration">
-        <p class="nav-group">Einrichtung</p>
-        <a href="#overview-admin" aria-current="page">${adminIcon(ListChecks)}Übersicht</a>
-        <a href="#license-admin">${adminIcon(KeyRound)}Lizenz &amp; Aktivierung</a>
-        <a href="#auth-admin">${adminIcon(LogIn)}Anmeldung</a>
-        <a href="#tableau-server-admin">${adminIcon(Server)}Tableau Server <span class="nav-ee">EE</span></a>
-        <a href="#models-admin">${adminIcon(Settings)}Modelle</a>
-        <p class="nav-group">Zugriff</p>
-        <a href="#users-admin">${adminIcon(Users)}Benutzer &amp; Zugriff</a>
-        <a href="#mcp-admin">${adminIcon(Network)}MCP-Quellen <span class="nav-ee">EE</span></a>
-        <p class="nav-group">Inhalte</p>
-        <a href="#commands-admin">${adminIcon(Terminal)}Slash-Befehle</a>
-        <a href="#playbooks-admin">${adminIcon(LayoutDashboard)}Dashboard-Analysen</a>
-        <a href="#metrics-admin">${adminIcon(Ruler)}Kennzahlen</a>
-        <p class="nav-group">Betrieb</p>
-        <a href="#extension-admin">${adminIcon(Download)}Tableau-Extension</a>
-        <a href="#usage-admin">${adminIcon(ChartNoAxesCombined)}Nutzung</a>
-        <a href="#watch-admin">${adminIcon(Eye)}Watch <span class="nav-ee">EE</span></a>
-        <a href="#tableau-audit-admin">${adminIcon(ScrollText)}Serverzugriffe <span class="nav-ee">EE</span></a>
+        ${sidebarLinks}
       </nav>
       <select id="admin-navigation" class="mobile-navigation" aria-label="Administrationsbereich">
-        <optgroup label="Einrichtung"><option value="overview-admin">Übersicht</option><option value="license-admin">Lizenz &amp; Aktivierung</option><option value="auth-admin">Anmeldung</option><option value="tableau-server-admin" data-ee="true" data-title="Tableau Server REST API Connection">Tableau Server</option><option value="models-admin">Modelle</option></optgroup>
-        <optgroup label="Zugriff"><option value="users-admin">Benutzer &amp; Zugriff</option><option value="mcp-admin" data-ee="true">MCP-Quellen</option></optgroup>
-        <optgroup label="Inhalte"><option value="commands-admin">Slash-Befehle</option><option value="playbooks-admin">Dashboard-Analysen</option><option value="metrics-admin">Kennzahlen</option></optgroup>
-        <optgroup label="Betrieb"><option value="extension-admin">Tableau-Extension</option><option value="usage-admin">Nutzung</option><option value="watch-admin" data-ee="true">Watch</option><option value="tableau-audit-admin" data-ee="true">Serverzugriffe</option></optgroup>
+        ${mobileOptions}
       </select>
       <button id="logout" title="Abmelden" aria-label="Abmelden">${adminIcon(LogOut)}<span>Abmelden</span></button>
     </aside>
     <div class="workspace">
-      <header class="workspace-heading"><p id="view-group">Einrichtung</p><h1 id="view-title" tabindex="-1"><span id="view-title-text">Übersicht</span> <span id="view-badge" class="view-badge" hidden>Enterprise</span></h1></header>
+      <header class="workspace-heading"><p id="view-group">Verwaltung</p><h1 id="view-title" tabindex="-1"><span id="view-title-text">Übersicht</span> <span id="view-badge" class="view-badge" hidden>Enterprise</span></h1></header>
 
     <section class="card" id="overview-admin" aria-labelledby="overview-heading" hidden>
       <h2 id="overview-heading" class="visually-hidden">Übersicht</h2>
-      <h3 class="overview-heading">LLM-Betrieb (letzte 7 Tage)</h3>
+      <div class="overview-bar"><h3>LLM-Betrieb (letzte 7 Tage)</h3><a href="#usage-admin">Nutzung ansehen ${adminIcon(ChevronRight)}</a></div>
+      <p class="banner" id="overview-error" role="status"></p>
       <div class="kpi-grid" id="overview-llm" aria-live="polite">
-        <div class="kpi"><span class="kpi-value" id="kpi-questions">–</span><span class="kpi-label">Fragen</span></div>
-        <div class="kpi"><span class="kpi-value" id="kpi-calls">–</span><span class="kpi-label">Modellaufrufe</span></div>
-        <div class="kpi"><span class="kpi-value" id="kpi-tokens-in">–</span><span class="kpi-label">Tokens ein (Prompt)</span></div>
-        <div class="kpi"><span class="kpi-value" id="kpi-tokens-out">–</span><span class="kpi-label">Tokens aus (Antwort)</span></div>
-        <div class="kpi"><span class="kpi-value" id="kpi-latency">–</span><span class="kpi-label">Ø Antwortzeit</span></div>
-        <div class="kpi"><span class="kpi-value" id="kpi-errors">–</span><span class="kpi-label">Fehlerquote</span></div>
+        <div class="kpi">${adminIcon(MessagesSquare)}<span class="kpi-value" id="kpi-questions">–</span><span class="kpi-label">Fragen</span></div>
+        <div class="kpi">${adminIcon(Bot)}<span class="kpi-value" id="kpi-calls">–</span><span class="kpi-label">Modellaufrufe</span></div>
+        <div class="kpi">${adminIcon(ArrowDownToLine)}<span class="kpi-value" id="kpi-tokens-in">–</span><span class="kpi-label">Eingabetokens</span></div>
+        <div class="kpi">${adminIcon(ArrowUpFromLine)}<span class="kpi-value" id="kpi-tokens-out">–</span><span class="kpi-label">Ausgabetokens</span></div>
+        <div class="kpi">${adminIcon(Clock3)}<span class="kpi-value" id="kpi-latency">–</span><span class="kpi-label">Ø Antwortzeit</span></div>
+        <div class="kpi">${adminIcon(TriangleAlert)}<span class="kpi-value" id="kpi-errors">–</span><span class="kpi-label">Fehlerquote</span></div>
       </div>
-      <div style="overflow-x: auto;">
-        <table id="overview-llm-models" hidden>
-          <thead><tr><th>Modell</th><th class="num">Aufrufe</th><th class="num">Tokens ein</th><th class="num">Tokens aus</th><th class="num">Ø Antwortzeit</th></tr></thead>
-          <tbody id="overview-llm-models-body"></tbody>
-        </table>
-      </div>
-      <p class="hint">Anonyme Tageszähler ohne Inhalte, Details unter <a href="#usage-admin">Nutzung</a>. Modellaufrufe und Tokens werden ab Version 1.7.0 gezählt.</p>
-
-      <h3 class="overview-heading">Stand der Einrichtung</h3>
-      <p class="hint">Jede Kachel führt zum zuständigen Bereich.</p>
+      <div class="overview-panel">
+      <div class="overview-bar"><h3>Stand der Einrichtung</h3><span id="overview-count" role="status"></span></div>
       <ul class="status-list" id="overview-list" aria-live="polite">
-        <li class="status-row" data-key="license"><span class="status-chip" data-level="off">Lade …</span><span class="status-name">Lizenz &amp; Aktivierung</span><span class="status-detail"></span><a class="status-link" href="#license-admin">Öffnen</a></li>
-        <li class="status-row" data-key="publicUrl"><span class="status-chip" data-level="off">Lade …</span><span class="status-name">Öffentliche URL</span><span class="status-detail"></span><a class="status-link" href="#auth-admin">Öffnen</a></li>
-        <li class="status-row" data-key="auth"><span class="status-chip" data-level="off">Lade …</span><span class="status-name">Anmeldung</span><span class="status-detail"></span><a class="status-link" href="#auth-admin">Öffnen</a></li>
-        <li class="status-row" data-key="access"><span class="status-chip" data-level="off">Lade …</span><span class="status-name">Freigaben</span><span class="status-detail"></span><a class="status-link" href="#users-admin">Öffnen</a></li>
-        <li class="status-row" data-key="tableau"><span class="status-chip" data-level="off">Nicht aktiv</span><span class="status-name">Tableau Server</span><span class="status-detail">Enterprise-Funktion</span><a class="status-link" href="#tableau-server-admin">Öffnen</a></li>
-        <li class="status-row" data-key="models"><span class="status-chip" data-level="off">Lade …</span><span class="status-name">Modelle</span><span class="status-detail"></span><a class="status-link" href="#models-admin">Öffnen</a></li>
-        <li class="status-row" data-key="llm"><span class="status-chip" data-level="off">Lade …</span><span class="status-name">LLM-Endpunkt</span><span class="status-detail"></span><a class="status-link" href="#models-admin">Öffnen</a></li>
+        <li class="status-row" data-key="license"><span class="status-chip" data-level="off">Lade …</span><span class="status-name">${adminIcon(KeyRound)}Lizenz &amp; Aktivierung</span><span class="status-detail"></span><a class="status-link" href="#license-admin"><span class="visually-hidden">Lizenz &amp; Aktivierung öffnen</span>${adminIcon(ChevronRight)}</a></li>
+        <li class="status-row" data-key="publicUrl"><span class="status-chip" data-level="off">Lade …</span><span class="status-name">${adminIcon(Globe)}Öffentliche URL</span><span class="status-detail"></span><a class="status-link" href="#auth-admin"><span class="visually-hidden">Öffentliche URL öffnen</span>${adminIcon(ChevronRight)}</a></li>
+        <li class="status-row" data-key="auth"><span class="status-chip" data-level="off">Lade …</span><span class="status-name">${adminIcon(LogIn)}Anmeldung</span><span class="status-detail"></span><a class="status-link" href="#auth-admin"><span class="visually-hidden">Anmeldung öffnen</span>${adminIcon(ChevronRight)}</a></li>
+        <li class="status-row" data-key="access"><span class="status-chip" data-level="off">Lade …</span><span class="status-name">${adminIcon(Users)}Freigaben</span><span class="status-detail"></span><a class="status-link" href="#users-admin"><span class="visually-hidden">Freigaben öffnen</span>${adminIcon(ChevronRight)}</a></li>
+        <li class="status-row" data-key="tableau"><span class="status-chip" data-level="off">Nicht aktiv</span><span class="status-name">${adminIcon(Server)}Tableau Server</span><span class="status-detail">Enterprise-Funktion</span><a class="status-link" href="#tableau-server-admin"><span class="visually-hidden">Tableau Server öffnen</span>${adminIcon(ChevronRight)}</a></li>
+        <li class="status-row" data-key="models"><span class="status-chip" data-level="off">Lade …</span><span class="status-name">${adminIcon(Settings)}Modelle</span><span class="status-detail"></span><a class="status-link" href="#models-admin"><span class="visually-hidden">Modelle öffnen</span>${adminIcon(ChevronRight)}</a></li>
+        <li class="status-row" data-key="llm"><span class="status-chip" data-level="off">Lade …</span><span class="status-name">${adminIcon(Bot)}LLM-Endpunkt</span><span class="status-detail"></span><a class="status-link" href="#models-admin"><span class="visually-hidden">LLM-Endpunkt öffnen</span>${adminIcon(ChevronRight)}</a></li>
       </ul>
+      </div>
+      <details class="overview-panel" id="overview-model-details" hidden>
+        <summary>Meistgenutzte Modelle der letzten 7 Tage</summary>
+        <div style="overflow-x: auto;">
+          <table id="overview-llm-models">
+            <thead><tr><th>Modell</th><th class="num">Aufrufe</th><th class="num">Tokens ein</th><th class="num">Tokens aus</th><th class="num">Ø Antwortzeit</th></tr></thead>
+            <tbody id="overview-llm-models-body"></tbody>
+          </table>
+        </div>
+      </details>
     </section>
 
     ${mcpAdminSection}
@@ -1291,6 +1357,8 @@ export const adminPageHtml = `<!doctype html>
     chip.dataset.level = level;
     chip.textContent = overviewLabels[level] || level;
     row.querySelector('.status-detail').textContent = text || '';
+    var issues = document.querySelectorAll('#overview-list [data-level="warn"], #overview-list [data-level="error"]').length;
+    document.getElementById('overview-count').textContent = issues ? (issues === 1 ? '1 Bereich prüfen' : issues + ' Bereiche prüfen') : '';
   }
 
   var numberFormat = new Intl.NumberFormat('de-DE');
@@ -1314,11 +1382,18 @@ export const adminPageHtml = `<!doctype html>
 
   /** LLM-Kennzahlen der letzten 7 Tage aus denselben anonymen Tageszählern wie „Nutzung“. */
   function loadOverviewLlm() {
+    var errorBanner = document.getElementById('overview-error');
+    showBanner(errorBanner, '', 'info');
+    document.getElementById('overview-model-details').hidden = true;
+    document.querySelectorAll('#overview-llm .kpi-value').forEach(function (value) { value.textContent = '–'; });
     return adminFetch('/stats?days=7')
-      .then(function (res) { return res.json(); })
+      .then(function (res) {
+        if (!res.ok) throw new Error('stats');
+        return res.json();
+      })
       .then(function (data) {
         var total = { chat_turn: 0, llm_call: 0, llm_tokens_in: 0, llm_tokens_out: 0, llm_ms: 0, chat_error: 0 };
-        var byModel = {};
+        var byModel = Object.create(null);
         (data.rows || []).forEach(function (row) {
           if (Object.prototype.hasOwnProperty.call(total, row.metric)) total[row.metric] += row.count;
           if (row.metric.indexOf('llm_') === 0) {
@@ -1336,7 +1411,7 @@ export const adminPageHtml = `<!doctype html>
         var models = Object.keys(byModel).sort(function (a, b) { return byModel[b].llm_call - byModel[a].llm_call; }).slice(0, 5);
         var body = document.getElementById('overview-llm-models-body');
         body.innerHTML = '';
-        document.getElementById('overview-llm-models').hidden = models.length === 0;
+        document.getElementById('overview-model-details').hidden = models.length === 0;
         models.forEach(function (key) {
           var m = byModel[key];
           var tr = document.createElement('tr');
@@ -1350,7 +1425,7 @@ export const adminPageHtml = `<!doctype html>
           body.appendChild(tr);
         });
       })
-      .catch(function () { /* ohne Datenbank bleiben die Kennzahlen leer */ });
+      .catch(function () { showBanner(errorBanner, 'Nutzungsstatistik konnte nicht geladen werden.', 'error'); });
   }
 
   /** Erreichbarkeit des LLM-Endpunkts: dieselbe Abfrage wie „Vom Endpunkt laden“ — mit Adresse, Quelle und Ursache. */

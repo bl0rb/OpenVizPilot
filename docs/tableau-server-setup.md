@@ -1,6 +1,6 @@
 # Tableau Server: Konfiguration und Betrieb
 
-Diese Anleitung beschreibt die Einrichtung der Tableau-Server-Integration. Was die Integration tut, ihr Sicherheitsmodell, die Chat-Tools und die HTTP-Endpunkte stehen in [tableau-server.md](tableau-server.md). Sie setzt Tableau Server 2024.2 einschließlich und REST API 3.23 oder höher voraus.
+Diese Anleitung beschreibt die Einrichtung der Tableau-Server-Integration. Was die Integration tut, ihr Sicherheitsmodell, die Chat-Tools und die HTTP-Endpunkte stehen in [tableau-server.md](tableau-server.md). Sie setzt Tableau Server 2025.1 einschließlich und REST API 3.25 oder höher voraus.
 
 ## Voraussetzungen
 
@@ -78,7 +78,7 @@ und Prozess nie — weder über die Admin-API noch in Logs.
 6. **Verbindung testen** je Site ausführen.
 
 Ändert sich die Public URL der Middleware, ändert sich auch die Issuer-URL — sie muss dann in Tableau je Site
-nachgezogen werden. Vorausgesetzt: Tableau Server ab 2024.2 einschließlich bzw. Tableau Cloud.
+nachgezogen werden. Vorausgesetzt: Tableau Server ab 2025.1 einschließlich bzw. Tableau Cloud.
 
 ### Dashboard-Zuordnung
 
@@ -118,8 +118,8 @@ Der Button öffnet synchron ein Popup und startet darin den bestehenden OIDC Aut
 
 Der persönliche Check ruft danach `/api/tableau-server/check` auf. Der Server prüft:
 
-- Tableau-Server-Version mindestens `2024.2`.
-- REST API mindestens `3.23`. Antwortet der Server auf die feste Request-Version mit Tableau-Fehler `404001`, erscheint `TABLEAU_VERSION_UNSUPPORTED`.
+- Tableau-Server-Version mindestens `2025.1`.
+- REST API mindestens `3.25`. Antwortet der Server auf die feste Request-Version mit Tableau-Fehler `404001`, erscheint `TABLEAU_VERSION_UNSUPPORTED`.
 - Lesbarkeit der vier Primitives `workbooks`, `views`, `projects` und `datasources`; zusammen mit `serverinfo` erscheinen fünf Status-Einträge.
 
 Das Ergebnis nennt Versionen und einzelne Probe-Status. Erfolg wird nur bei `stage: "connection"`, `ok: true` und ausschließlich erfolgreichen Probes angezeigt.
@@ -146,13 +146,67 @@ Damit der Chat (vor allem der Untersuchen-Modus „Gesamte Umgebung“) veröffe
 Datenquellen mit eigenen Abfragen lesen kann, je Site zusätzlich den Schalter **„Datenquellen
 abfragen“** aktivieren. Voraussetzungen:
 
-1. Tableau Cloud oder Tableau Server ab 2025.1 (VizQL Data Service). Ältere Server antworten mit
-   `TABLEAU_VDS_UNAVAILABLE`; Suche und View-Daten funktionieren weiter.
+1. Tableau Cloud oder Tableau Server ab 2025.1 (VizQL Data Service). Ältere Server werden nicht unterstützt.
 2. Die Connected App dieser Site erlaubt zusätzlich den Scope `tableau:viz_data_service:read`.
 3. Der jeweilige Tableau-Nutzer hat auf der Datenquelle die Berechtigung **„API-Zugriff“**.
 
 Zusätzlich gelten dieselben Freigaben wie oben (Lizenz `serverData`, Freigabe „Serverdaten“) und
 eine eigene, einmalige Einwilligung der Person zu Datenquellen-Abfragen in der Extension.
+
+## Workbook-Datenquellen
+
+Für interaktive Quellen in veröffentlichten Workbooks ab Tableau 2026.2 gelten zusätzlich die
+[Tableau-Voraussetzungen](https://help.tableau.com/current/api/vizql-data-service/en-us/docs/vds_configuration.html).
+
+- Der Entra-Claim für den Tableau-Anmeldenamen muss durch den IdP kontrolliert und eindeutig sein.
+  Die Connected App muss die Tableau-Origin als Einbettungsdomain sowie `tableau:views:embed` erlauben.
+  Nur persönliche JWT-Anmeldung verwenden. Keine Gastansicht oder automatische Anmeldung eines Systemkontos.
+- Auf dem Workbook braucht die Person **View**, **API Access** und **Full Data Query**. Bei einer
+  angebundenen veröffentlichten Quelle zusätzlich **View**, **API Access** und **Connect** auf der Quelle.
+  Bestehende Einwilligungen nur für veröffentlichte Quellen gelten weiter. Die erste Workbook-Abfrage
+  erfordert den erweiterten Einwilligungstext. Ein Widerruf von Serverdaten sperrt beide Zugriffe.
+- Auf dem Middleware-Host einen aktuellen Chromium mit aktiver Sandbox bereitstellen. Die Enterprise-
+  Installation enthält `playwright-core`. Bei einem separat kopierten Server-Bundle muss das Modul
+  ebenfalls auflösbar sein. `OVP_WORKBOOK_CHROMIUM` auf den absoluten Programmpfad setzen.
+  Für Container das Enterprise-Image mit `docker build --build-arg WORKBOOK_BROWSER=true -t openvizpilot:workbook .`
+  bauen. Die Middleware erkennt den mitgelieferten Browser automatisch. Für Helm den Wert
+  `app.workbookChromium=/usr/bin/chromium` setzen.
+  Das Standardimage enthält keinen Browser. Der Helm-Schalter stellt temporären Speicher im RAM bereit.
+- Die Laufzeit braucht ausreichend Arbeitsspeicher, ein beschreibbares temporäres Verzeichnis und
+  Unterstützung für die Chromium-Sandbox. Browser-Netzzugriff auf den konfigurierten Tableau-Ursprung
+  beschränken. Die Middleware erlaubt keine externen Embedding-Skripte oder Login-Weiterleitungen.
+  Workbooks mit separater interaktiver Datenbankanmeldung sind nicht automatisierbar.
+- Vor der Freigabe mit zwei Testpersonen und unterschiedlichen Zeilenrechten dieselbe Abfrage prüfen.
+  Zusätzlich einen Benutzer ohne Workbook-Zugriff, eine entzogene Freigabe und eine falsche Site testen.
+
+### Docker Compose mit Workbook-Browser
+
+Das Standardprofil von Docker kann die Chromium-Sandbox blockieren. Für den optionalen Browser das
+[Playwright-Profil](https://playwright.dev/docs/docker) für die verwendete Version prüfen und im
+Enterprise-Checkout vorbereiten. Das Hilfsskript verifiziert den SHA-256-Wert und ergänzt `chroot`
+für den Browser-Namespace. Der Container läuft weiter als Benutzer `node` ohne Linux-Capabilities.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/microsoft/playwright/v1.66.0/utils/docker/seccomp_profile.json -o playwright-profile.json
+export WORKBOOK_SECCOMP="$PWD/workbook-seccomp.json"
+node ee/scripts/workbook-seccomp.mjs playwright-profile.json > "$WORKBOOK_SECCOMP"
+docker compose -f deploy/compose/compose.yaml -f ee/compose.workbook.yaml config --quiet
+```
+
+Für den Betrieb dieselben beiden Compose-Dateien mit dem gebauten Image verwenden. Der Zusatz
+stellt ein temporäres Dateisystem für die Browser-Profile bereit. In Kubernetes muss die Plattform
+eine kompatible Seccomp-Konfiguration bereitstellen. Die Sandbox bleibt eingeschaltet.
+
+### Freigabe und Beispiel
+
+Im Admin-Bereich unter Tableau Server die Site bearbeiten. **Datenquellen abfragen** schaltet die
+veröffentlichten Quellen frei. **Eingebettete Workbook-Datenquellen abfragen** bei Bedarf zusätzlich
+aktivieren. Der Hinweis zum Browser zeigt an, ob Programm und Treiber installiert sind. Erst eine
+Abfrage prüft die tatsächliche Sitzung und die Benutzerrechte.
+
+Für „Wie viel Umsatz hat mein Vertriebspartner XY gemacht?“ reicht eine freigegebene veröffentlichte
+Quelle mit den passenden Feldern aus. OpenVizPilot kann die Kennzahl in Tableau summieren und dabei
+den Vertriebspartner auf XY filtern. Leere Ergebnisse belegen keinen Umsatz von null.
 
 ## Suche und Chat
 

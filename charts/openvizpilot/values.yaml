@@ -88,6 +88,8 @@ app:
   scopeModel: ""
   # Öffentlicher Origin der Middleware (für die OIDC-Redirect-URI); leer = aus dem Request.
   publicUrl: ""
+  # Absoluter Chromium-Pfad im Enterprise-Image mit WORKBOOK_BROWSER=true.
+  workbookChromium: ""
   # Umgebung dieser Installation für die Lizenzaktivierung (OVP_ENVIRONMENT):
   # production | development | test | staging. Eine Lizenz erlaubt eine
   # produktive Installation; Entwicklung, Test und Staging sind inklusive.

@@ -30,7 +30,7 @@ nur keine neuen hinzu. Welche Features gerade aktiv sind, sagt `GET /api/feature
 ## Warum SSO?
 
 Die **Tableau Server Integration** mit Feature-Schlüssel `tableauServer` ist für Tableau Server
-ab **2024.2 einschließlich** vorgesehen: persönlicher Connected-App-Sign-in, REST-basierte
+ab **2025.1 einschließlich** vorgesehen: persönlicher Connected-App-Sign-in, REST-basierte
 Workbook-/View-Suche und Metadata-API mit Feldsuche/-detail. Sie setzt OIDC mit `sso` und je
 Tableau-**Site** eine eigene Connected App voraus — unterstützt werden beide Tableau-Trust-Arten: Direct
 Trust (Client-ID/Secret, Secret optional verschlüsselt im Web statt nur per Env, siehe `OVP_SECRET_KEY`) und

@@ -76,14 +76,21 @@ describe('admin presentation', () => {
     expect(adminPageHtml).toContain('href="https://werkworks.de/ovp-lizenz/offline.php"');
   });
 
-  it('groups the navigation by setup order and lands on the overview', () => {
+  it('groups the navigation by task and lands on the overview', () => {
     const nav = adminPageHtml.match(/<nav aria-label="Administration">[\s\S]*?<\/nav>/)?.[0] ?? '';
     const groups = [...nav.matchAll(/<p class="nav-group">([^<]+)<\/p>/g)].map(match => match[1]);
-    expect(groups).toEqual(['Einrichtung', 'Zugriff', 'Inhalte', 'Betrieb']);
+    expect(groups).toEqual(['Verwaltung', 'Daten &amp; KI', 'Dashboard', 'Betrieb']);
     const targets = [...nav.matchAll(/href="#([a-z-]+)"/g)].map(match => match[1]);
-    expect(targets.slice(0, 5)).toEqual(['overview-admin', 'license-admin', 'auth-admin', 'tableau-server-admin', 'models-admin']);
+    expect(targets).toEqual([
+      'overview-admin', 'license-admin', 'auth-admin', 'users-admin',
+      'tableau-server-admin', 'mcp-admin', 'models-admin', 'metrics-admin',
+      'extension-admin', 'playbooks-admin', 'commands-admin',
+      'usage-admin', 'watch-admin', 'tableau-audit-admin',
+    ]);
+    const mobile = adminPageHtml.match(/<select id="admin-navigation"[^>]*>([^]*?)<\/select>/)?.[1] ?? '';
+    expect([...mobile.matchAll(/<option value="([^"]+)"/g)].map(m => m[1])).toEqual(targets);
     // Erste Option = Standardansicht nach dem Login.
-    expect(adminPageHtml).toMatch(/<select id="admin-navigation"[^>]*>\s*<optgroup label="Einrichtung"><option value="overview-admin">/);
+    expect(adminPageHtml).toMatch(/<select id="admin-navigation"[^>]*>\s*<optgroup label="Verwaltung"><option value="overview-admin">/);
     // Tableau-Sites und MCP-Bereiche heißen verschieden — kein zweites „Sites“ mehr in der Navigation.
     expect(nav).toContain('MCP-Quellen');
     expect(nav).not.toContain('MCP &amp; Sites');
@@ -94,8 +101,8 @@ describe('admin presentation', () => {
     for (const target of ['mcp-admin', 'watch-admin', 'tableau-audit-admin']) {
       expect(adminPageHtml).toContain(`<option value="${target}" data-ee="true">`);
     }
-    // Tableau Server: Navigation bleibt kurz, der Seitentitel nennt die REST-API-Verbindung (englisch).
-    expect(adminPageHtml).toContain('<option value="tableau-server-admin" data-ee="true" data-title="Tableau Server REST API Connection">Tableau Server</option>');
+    // Tableau Server: Navigation bleibt kurz, der Seitentitel benennt die Verbindung.
+    expect(adminPageHtml).toContain('<option value="tableau-server-admin" data-ee="true" data-title="Tableau-Verbindung">Tableau Server</option>');
     expect(adminPageHtml).toContain("document.getElementById('view-title-text').textContent = option.dataset.title || option.textContent;");
     expect(adminPageHtml).toContain('<span id="view-badge" class="view-badge" hidden>Enterprise</span>');
     expect(adminPageHtml).toContain("document.getElementById('view-badge').hidden = option.dataset.ee !== 'true';");

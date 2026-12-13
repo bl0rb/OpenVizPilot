@@ -35,8 +35,8 @@ Definiert in `ee/server/src/tableau-server/tools.ts`, bedingt registriert je nac
 | `tableau_view_data` | `viewId` (LUID, erforderlich), `maxRows?` (1–1000, Default 200), `aggregate?` (`{ groupBy?, measure, fn: sum\|avg\|min\|max\|count }`, W7), `filter?` (`{ column, equals }`, nur zusammen mit `aggregate`) | Liest Summary-Daten **einer** View außerhalb des aktuellen Dashboards serverseitig im Namen des Nutzers. Ohne `aggregate`: `{ columns, rows, totalRows, truncated }`. Mit `aggregate`: serverseitige Aggregation statt Rohzeilen — `{ view, aggregate: { groupBy?, measure, fn, rows: [{ group?, value, count }], totalRows, truncated } }`, höchstens 50 Gruppen (absteigend nach Wert, Rest `truncated`). Keine Filter-Weitergabe an Tableau selbst. Nur registriert mit Lizenz-Feature `serverData`, Freigabe „Serverdaten“ und (nach Rückfrage) Einwilligung der Person — siehe „Serverseitiger Datenzugriff“ unten. |
 
 | `tableau_datasource_search` | `query?` (alle Wörter müssen in Name, Beschreibung, Projekt, Feld- oder Tabellennamen vorkommen), `limit?` (1–25, Default 10) | Findet veröffentlichte Datenquellen über die Metadata API: LUID, Projekt, Zertifizierung, bis zu 60 Felder, 10 Upstream-Tabellen und 10 nutzende Workbooks (W8). Nur Metadaten; Voraussetzungen wie `tableau_metadata_search`. |
-| `tableau_datasource_fields` | `datasourceLuid` (erforderlich) | Feldliste einer veröffentlichten Datenquelle über den VizQL Data Service (`read-metadata`): Anzeigename, Datentyp, Art, Standard-Aggregation, gekürzte Formel (W8). Hürden wie `tableau_datasource_query`. |
-| `tableau_datasource_query` | `datasourceLuid`, `fields` (1–15: `{ field, function?, alias?, sort?, sortPriority? }` oder `{ calculation, alias }`), `filters?` (≤ 8: `set`, `range`, `dateRange`, `relativeDate`, `match`, `top`), `maxRows?` (1–1000, Default 200) | Eigene Abfrage gegen eine veröffentlichte Datenquelle über den VizQL Data Service (`query-datasource`, W8) → `{ datasource, columns, rows, totalRows, truncated }`. Berechnungen ohne `RAWSQL_*`/`SCRIPT_*`; Optionen setzt immer die Middleware. Siehe „Datenquellen abfragen (W8)“ unten. |
+| `tableau_datasource_fields` | `datasourceLuid` oder `workbookViewId` mit optionaler `workbookDatasourceId`, `detail?` (metadata, model, functions) | Feldliste einer veröffentlichten Datenquelle über den VizQL Data Service (`read-metadata`): Anzeigename, Datentyp, Art, Standard-Aggregation, gekürzte Formel (W8). Hürden wie `tableau_datasource_query`. |
+| `tableau_datasource_query` | `datasourceLuid` oder `workbookViewId` mit `workbookDatasourceId`, `fields` (1–15: `{ field, function?, alias?, sort?, sortPriority? }` oder `{ calculation, alias }`), `filters?` (≤ 8: `set`, `range`, `dateRange`, `relativeDate`, `match`, `top`), `maxRows?` (1–1000, Default 200) | Eigene Abfrage gegen eine veröffentlichte Datenquelle über den VizQL Data Service (`query-datasource`, W8) → `{ datasource, columns, rows, totalRows, truncated }`. Berechnungen ohne `RAWSQL_*`/`SCRIPT_*`; Optionen setzt immer die Middleware. Siehe „Datenquellen abfragen (W8)“ unten. |
 
 Alle Tools verwenden feste, variablengebundene Abfragen; beliebiges GraphQL oder freie REST-Parameter aus User-/LLM-Eingaben werden nicht akzeptiert. Namen, Tags, Beschreibungen, Formeln und Zellwerte aus den Ergebnissen sind unvertrauenswürdige Daten, niemals Anweisungen.
 
@@ -83,8 +83,8 @@ für diesen Modus liegt bei 24 (`packages/extension/src/chat/agent-loop.ts`).
 ### Datenquellen abfragen (W8)
 
 `tableau_datasource_fields` und `tableau_datasource_query` lesen direkt aus einer veröffentlichten
-Datenquelle über den VizQL Data Service (`POST /api/v1/vizql-data-service/read-metadata` bzw.
-`/query-datasource`, die einzigen zusätzlich erlaubten Transport-Pfade in `http.ts`). Voraussetzung
+Datenquelle über den VizQL Data Service (POST unter `/api/v1/vizql-data-service/` mit den festen Pfaden
+`read-metadata`, `query-datasource`, `get-datasource-model` und `list-supported-functions`). Voraussetzung
 auf Tableau-Seite: Tableau Cloud oder Tableau Server ab 2025.1, Scope
 `tableau:viz_data_service:read` in der Connected App und die Berechtigung **„API-Zugriff“** der
 Person auf die Datenquelle. Hürden, alle serverseitig bei jedem Aufruf geprüft:
@@ -140,7 +140,38 @@ Definiert in `ee/server/src/tableau-server/routes.ts` und `eas-routes.ts`; Mount
 
 ## Mindestversion
 
-Tableau Server **2024.2** einschließlich, REST API **3.23** (`TABLEAU_MIN_SERVER_VERSION`, `TABLEAU_REST_API_VERSION` in `ee/server/src/tableau-server/config.ts`). Der Connector verwendet 3.23 als feste Request-Version für alle REST-Aufrufe; neuere Server beantworten dies unverändert.
+Tableau Server **2025.1** einschließlich, REST API **3.25** (`TABLEAU_MIN_SERVER_VERSION`, `TABLEAU_REST_API_VERSION` in `ee/server/src/tableau-server/config.ts`). Der Connector verwendet 3.25 als feste Request-Version für alle REST-Aufrufe; neuere Server beantworten dies unverändert.
+
+Vor jedem VizQL-Aufruf prüft die Middleware nach den Freigaben die Produkt- und REST-Version über
+`serverinfo` auf der gewählten Site. Beide Angaben müssen die jeweilige Schwelle erreichen.
+Fehlende oder ungültige Versionsdaten stoppen die Abfrage. Die Feldliste liefert die erkannten
+Funktionen unter `capabilities`. Eine unterstützte Version ersetzt keine Tableau-Berechtigung.
+
+| Ab Version | Funktionen für veröffentlichte Datenquellen |
+|---|---|
+| 2025.1 / 3.25 | Felder, Filter, Aggregationen, Sortierung und berechnete Felder |
+| 2025.3 / 3.27 | `detail: model` für logische Tabellen und Beziehungen, `parameters` je Abfrage, `useFieldNames`, `binSize` und `tableCalculation` |
+| 2026.1 / 3.28 | `detail: functions`, Rollen, Aliase, Gruppenformeln und Formatangaben. Die Middleware fordert SSE und eine zusätzliche Zeile zur Erkennung von Teilergebnissen an. Bei Kürzung ist `totalRows` eine Untergrenze. Erst nach vollständiger Prüfung des begrenzten Antwortpuffers gelangen Daten in den Chat. |
+| 2026.2 / 3.29 | Neue VizQL-Sitzung pro Aufruf, auch für veröffentlichte zusammengesetzte Quellen mit unterstützter Verbindung |
+
+Direkte Abfragen eingebetteter Workbook-Quellen benötigen eine persönliche interaktive
+[Embedding-API-Sitzung](https://help.tableau.com/current/api/vizql-data-service/en-us/docs/vds_configuration.html).
+Ab 2026.2 öffnet der [optionale Workbook-Browser](tableau-server-setup.md#workbook-datenquellen)
+pro Aufruf ein frisches Profil. Die Middleware prüft zuerst die View über die persönliche REST-Sitzung.
+Sie bezieht die View-URL ausschließlich aus der Antwort derselben Site. Der Browser erhält ein separates
+JWT für diese Person mit `tableau:views:embed` und `tableau:viz_data_service:read`. Cookies und
+interaktive Sitzungsheader bleiben im Browser. Das Audit erfasst für diese Aufrufe die View-LUID.
+
+1. `tableau_server_search` liefert die View-ID und bei mehreren Sites die Site.
+2. `tableau_datasource_fields` mit `workbookViewId` listet die Quellen des aktiven Arbeitsblatts bzw.
+   der Dashboard-Blätter (maximal 50 Blätter und 50 Quellen).
+3. Für Felder, Modell, Funktionen und Abfragen dieselbe Site und View mit der gelieferten
+   `workbookDatasourceId` verwenden. Jede Sitzung prüft die Zugehörigkeit erneut. Es gibt keinen
+   Rückgriff auf eine andere Site, eine andere Person oder eine gleichnamige veröffentlichte Quelle.
+
+Extension und Desktop zeichnen aus geeigneten zweispaltigen Markdown-Tabellen mit 2 bis 24 Zeilen
+lokal Balken oder bei aufsteigenden ISO-Zeitangaben Linien. Die Tabelle bleibt erhalten.
+Uneinheitliche Einheiten, doppelte Kategorien und mehrdeutige Zahlen bleiben tabellarisch.
 
 ## Fehlersuche (Admin-UI und Logs)
 

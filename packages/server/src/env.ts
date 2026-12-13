@@ -102,6 +102,7 @@ const envSchema = z.object({
   OVP_LICENSE: z.string().optional(),
   /** Produktversion für den Heartbeat (Helm setzt sie aus der Chart-AppVersion). */
   OVP_APP_VERSION: z.string().optional(),
+  OVP_WORKBOOK_CHROMIUM: z.string().max(1024).optional(),
   OVP_LICENSE_PATH: z.string().optional(),
   /** Umgebung dieser Installation — zählt bei der Lizenzaktivierung (eine produktive je Lizenz, Nicht-Produktion inklusive). */
   OVP_ENVIRONMENT: emptyAsUnset(z.enum(OVP_ENVIRONMENTS).default('production')),

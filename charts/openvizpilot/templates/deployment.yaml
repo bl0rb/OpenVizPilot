@@ -28,12 +28,30 @@ spec:
       {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      {{- if .Values.app.workbookChromium }}
+      {{- $extraCa := include "openvizpilot.extraCaCertsEnabled" . }}
+      {{- if or .Values.app.workbookChromium $extraCa }}
       volumes:
+        {{- if .Values.app.workbookChromium }}
         - name: workbook-tmp
           emptyDir:
             medium: Memory
             sizeLimit: 256Mi
+        {{- end }}
+        {{- if $extraCa }}
+        # items statt ganzer Quelle: Fehlt der Key, startet der Pod nicht. Node
+        # würde eine fehlende CA-Datei nur als Warnung melden.
+        - name: extra-ca-certs
+          {{- if .Values.extraCaCerts.existingConfigMap }}
+          configMap:
+            name: {{ .Values.extraCaCerts.existingConfigMap | quote }}
+          {{- else }}
+          secret:
+            secretName: {{ .Values.extraCaCerts.existingSecret | quote }}
+          {{- end }}
+            items:
+              - key: {{ required "extraCaCerts.key fehlt" .Values.extraCaCerts.key | quote }}
+                path: ca.crt
+        {{- end }}
       {{- end }}
       containers:
         - name: middleware
@@ -41,10 +59,17 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
-          {{- if .Values.app.workbookChromium }}
+          {{- if or .Values.app.workbookChromium $extraCa }}
           volumeMounts:
+            {{- if .Values.app.workbookChromium }}
             - name: workbook-tmp
               mountPath: /tmp
+            {{- end }}
+            {{- if $extraCa }}
+            - name: extra-ca-certs
+              mountPath: /etc/openvizpilot/ca
+              readOnly: true
+            {{- end }}
           {{- end }}
           ports:
             - name: http
@@ -53,6 +78,10 @@ spec:
           env:
             - name: PORT
               value: {{ .Values.containerPort | quote }}
+            {{- if $extraCa }}
+            - name: NODE_EXTRA_CA_CERTS
+              value: /etc/openvizpilot/ca/ca.crt
+            {{- end }}
             - name: OVP_LLM_BASE_URL
               value: {{ required "llm.baseUrl ist Pflicht" .Values.llm.baseUrl | quote }}
             - name: OVP_DEFAULT_MODEL

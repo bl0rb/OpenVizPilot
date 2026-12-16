@@ -66,6 +66,16 @@ ghcr.io/bl0rb/openvizpilot-enterprise
 {{- end -}}
 {{- end -}}
 
+{{/* Eigene CAs: genau eine Quelle. Leer = keine zusätzliche CA. */}}
+{{- define "openvizpilot.extraCaCertsEnabled" -}}
+{{- with .Values.extraCaCerts -}}
+{{- if and .existingConfigMap .existingSecret -}}
+{{ fail "extraCaCerts: entweder existingConfigMap oder existingSecret setzen, nicht beides" }}
+{{- end -}}
+{{- if or .existingConfigMap .existingSecret -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Das Enterprise-Image ist ein privates GHCR-Paket: ohne imagePullSecrets
      zieht Kubernetes es nicht. Am Anfang von deployment.yaml aufrufen. */}}
 {{- define "openvizpilot.checkEnterpriseImagePullSecret" -}}

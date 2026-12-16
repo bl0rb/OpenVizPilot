@@ -54,6 +54,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Öffentliche Docker-Hub-Images anonym laden: Die vorkonfigurierte Anmeldung
+      # der GitHub-Runner kann abgelehnt werden (401/429) und bricht dann jeden Pull ab.
+      - name: Use anonymous Docker Hub pulls
+        run: docker logout
+
       - name: Build image
         run: docker build -t openvizpilot:ci .
 
@@ -143,6 +148,27 @@ jobs:
                --set app.defaultModel=test-model \
                --set image.edition=enterprise > /dev/null 2>&1; then
             echo "expected render to fail for image.edition=enterprise without imagePullSecrets"
+            exit 1
+          fi
+
+      - name: Render Helm chart with extra CA certificates
+        run: |
+          args=(test charts/openvizpilot
+            --set llm.baseUrl=http://litellm:4000
+            --set llm.apiKey=ci-render-check
+            --set app.defaultModel=test-model)
+          for source in existingConfigMap existingSecret; do
+            out=$(helm template "${args[@]}" --set "extraCaCerts.$source=corp-ca")
+            for expected in 'name: NODE_EXTRA_CA_CERTS' 'value: /etc/openvizpilot/ca/ca.crt' 'mountPath: /etc/openvizpilot/ca' 'ame: "corp-ca"'; do
+              grep -qF "$expected" <<< "$out" || { echo "extraCaCerts.$source: missing $expected"; exit 1; }
+            done
+          done
+          if helm template "${args[@]}" | grep -q NODE_EXTRA_CA_CERTS; then
+            echo "expected no NODE_EXTRA_CA_CERTS without extraCaCerts"
+            exit 1
+          fi
+          if helm template "${args[@]}" --set extraCaCerts.existingConfigMap=a --set extraCaCerts.existingSecret=b > /dev/null 2>&1; then
+            echo "expected render to fail with both extraCaCerts sources"
             exit 1
           fi
 

@@ -49,6 +49,23 @@ Wesentliche Values (`charts/openvizpilot/values.yaml` ist vollständig kommentie
 - Anmeldung/Enterprise: `auth.mode` (`none` | `token` | `local` | `oidc`), `app.publicUrl` (öffentliche URL, Pflicht für SSO), `oidc.*` (Provider, Issuer, Client-ID, optional Secret), `license.*` (Lizenz-Secret; der Vertrauensanker ist fest eingebaut) — alles auch zur Laufzeit in der Admin-UI setzbar, Details in [docs/enterprise.md](enterprise.md)
 - `app.environment` (`production` | `development` | `test` | `staging`, → `OVP_ENVIRONMENT`): Eine Enterprise-Lizenz erlaubt eine produktive Installation, Dev/Test/Staging sind inklusive. Enterprise-Funktionen laufen erst nach der **Aktivierung** der Installation: sofort beim Start und dann täglich bei `werkworks.de` (ausgehend HTTPS, Port 443 freischalten) — ohne Internetzugang per Offline-Lease über die Admin-UI. Bis dahin laufen nur Core-Funktionen; nach einer Aktivierung führt kurzzeitige Nichterreichbarkeit nicht zur Abschaltung — [docs/enterprise.md](enterprise.md#lizenzschlüssel)
 - `ingress.host` + TLS; SSE beachten: bei nginx-Ingress für `/api/chat` `proxy_buffering off` (Annotation `nginx.ingress.kubernetes.io/proxy-buffering: "off"`)
+- `extraCaCerts`: eigene CA (interne PKI), siehe [Eigene CA](#eigene-ca-interne-pki)
+
+### Eigene CA (interne PKI)
+
+Nötig, wenn LLM-Endpunkt, OIDC-Provider, Tableau Server oder MCP-Server ein Zertifikat einer firmeneigenen CA verwenden. Das Bundle enthält Root- und ggf. Zwischen-CAs als PEM hintereinander, keine privaten Schlüssel:
+
+```bash
+kubectl -n openvizpilot create configmap corp-ca --from-file=ca.crt=./corp-ca-bundle.pem
+```
+
+```yaml
+extraCaCerts:
+  existingConfigMap: corp-ca   # oder existingSecret
+  key: ca.crt
+```
+
+Das Chart mountet die Datei und setzt `NODE_EXTRA_CA_CERTS`. Die CAs ergänzen die eingebauten Stammzertifikate für alle ausgehenden TLS-Verbindungen der Middleware, nicht aber für das optionale Workbook-Chromium (`OVP_WORKBOOK_CHROMIUM`). Fehlt ConfigMap, Secret oder Key, startet der Pod nicht. Node liest das Bundle nur beim Start, nach einer Änderung also `kubectl rollout restart` ausführen. Betrifft es nur Tableau Server, genügt der CA-Upload in der Admin-UI ([tableau-server.md](tableau-server.md)).
 
 Image und Chart werden von den GitHub-Workflows (`.github/workflows/publish-ghcr-*.yml`) bei `v*`-Tags nach `ghcr.io` publiziert; die PR-CI (`pr-ci.yml`) ist dabei das Release-Gate.
 

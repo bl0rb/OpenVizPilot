@@ -194,6 +194,16 @@ readinessProbe:
   initialDelaySeconds: 3
   periodSeconds: 5
 
+# Eigene CA (interne PKI) für alle ausgehenden TLS-Verbindungen der Middleware
+# (LLM-Endpunkt, OIDC, Tableau Server, MCP …); ergänzt die eingebauten
+# Stammzertifikate (NODE_EXTRA_CA_CERTS). Entweder ConfigMap ODER Secret, der Key
+# enthält ein PEM-Bundle aus Root- und ggf. Zwischen-CAs, keine privaten Schlüssel.
+# Node liest das Bundle nur beim Start: nach einer Änderung die Pods neu starten.
+extraCaCerts:
+  existingConfigMap: ""
+  existingSecret: ""
+  key: ca.crt
+
 podAnnotations: {}
 podSecurityContext:
   runAsNonRoot: true

@@ -197,8 +197,8 @@ Die Middleware loggt zu Tableau Server nur Metadaten, nie Antworten, Abfragen od
   `TABLEAU_VERSION_UNSUPPORTED` …) plus HTTP-Status von Tableau, zusammen mit `requestId`,
   `operation`, `site` und `durationMs`. `result: 'partial'` (info) heißt: Suche oder Verbindungsprüfung lief, aber
   einzelne Ressourcen fehlten — `partial` nennt sie als `ressource:CODE[:status]`.
-  Zeit- und Zählmetadaten je Operation (`ee/server/src/tableau-server/trace.ts`, nie Pfade, Hosts,
-  Adressen oder Meldungstexte): `requests`, `signins`, `requestMsSum`/`requestMsMax`, die längste
+  Zeit- und Zählmetadaten je Operation (`ee/server/src/tableau-server/trace.ts`, nie Pfade
+  oder Meldungstexte): `requests`, `signins`, `requestMsSum`/`requestMsMax`, die längste
   Dauer je Phase (`dnsMsMax`, `connectMsMax`, `tlsMsMax`, `waitMsMax`), `family` (IPv4/6),
   `netCode` (Node-Fehlercode wie `ECONNREFUSED`, `EAI_AGAIN`, `CERT_HAS_EXPIRED`) und bei
   Drosselung `retryStatus`/`retryAfterMs`. Bei Fehlern zusätzlich `timeoutMs`, `deadline`
@@ -206,7 +206,10 @@ Die Middleware loggt zu Tableau Server nur Metadaten, nie Antworten, Abfragen od
   `transport`, `retry_budget` = Retry-After passt nicht mehr in die Frist), `stage`
   (`prepare` = vor dem ersten Tableau-Aufruf, `work`, `finalize`), `prepMs` und der letzte Request:
   `lastKind` (`signin`, `workbooks`, `views`, `metadata` …), `lastPage`, `lastPhase`, `lastStatus`,
-  `lastError`, `lastMs`, `lastPhaseMs`, `lastOpen`.
+  `lastError`, `lastMs`, `lastPhaseMs`, `lastOpen`. Nur bei `operation: 'connection_check'` stehen auch
+  `targetHost` (Host der Server-URL, Port nur wenn nicht 443) und `targetAddresses` (per DNS
+  aufgelöste und gewählte IP-Adressen, bei gesperrten Zielen die gesperrte) im Log; alle anderen
+  Operationen nennen weder Host noch Adresse.
 - `investigate-estate downgraded` mit `reason`, siehe oben.
 
 **Zeitüberschreitung lesen** (`error: 'TABLEAU_TIMEOUT'`): `lastPhase` zeigt, wo der hängende Request
@@ -225,12 +228,14 @@ die Zertifikatskette ist nicht vertrauenswürdig. Unter **Tableau Server → RES
 die interne Root-CA und bei Bedarf Zwischen-CAs hinzufügen und speichern (bis zu acht PEM-Dateien
 mit je einem CA-Zertifikat bis 16 KiB, ohne private Schlüssel). Die zusätzlichen CAs ergänzen
 den Node-Vertrauensspeicher nur für den Tableau-API-Client aller Sites. Zum Austausch alle
-zusätzlichen CAs entfernen und die gewünschte Auswahl erneut hochladen.
+zusätzlichen CAs entfernen und die gewünschte Auswahl erneut hochladen. Im Helm-Chart gilt
+`extraCaCerts` für alle ausgehenden Verbindungen ([admin-deployment.md](admin-deployment.md#eigene-ca-interne-pki)).
 **Serverzertifikat prüfen** ist standardmäßig aktiv. Nur zur Diagnose ausschalten und danach
 wieder einschalten und speichern. Ohne Prüfung können Dritte Anmeldedaten und Daten abfangen.
 
 `ERR_TLS_CERT_ALTNAME_INVALID` — Hostname der Server-URL fehlt im Zertifikat; `ECONNRESET` in Phase TLS —
-meist TLS-Inspektion oder ein Proxy auf dem Weg.
+meist TLS-Inspektion, eine Firewall mit SNI-Filter oder ein Proxy auf dem Weg, kein CA-Problem. `targetHost` und
+`targetAddresses` im Log der Verbindungsprüfung zeigen, welches Ziel angesprochen wurde.
 
 Für eine Fehlermeldung genügen diese Zeilen (z. B. `kubectl logs … | grep tableau`) mit
 Tableau-Server-Version und Zeitpunkt.

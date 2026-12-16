@@ -221,8 +221,14 @@ in der Admin-UI liest je Ressource nur einen Datensatz und kann grün sein, wäh
 Verbindungstest und Diagnoseprotokoll zeigen dazu den Node-Fehlercode und die Phase (im Log `netCode`):
 `ENOTFOUND`/`EAI_AGAIN` — DNS im Container bzw. Pod; `ECONNREFUSED` — Port oder Firewall (die Middleware
 verbindet direkt, ohne `HTTPS_PROXY`); `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, `SELF_SIGNED_CERT_IN_CHAIN` u. ä. —
-Node kennt die ausstellende CA nicht, weil es nur eigene Stammzertifikate nutzt: interne CA als PEM einbinden und
-`NODE_EXTRA_CA_CERTS=<Pfad>` setzen (Windows-Dienst: `NODE_USE_SYSTEM_CA=1`), dann neu starten;
+die Zertifikatskette ist nicht vertrauenswürdig. Unter **Tableau Server → REST API → Bearbeiten**
+die interne Root-CA und bei Bedarf Zwischen-CAs hinzufügen und speichern (bis zu acht PEM-Dateien
+mit je einem CA-Zertifikat bis 16 KiB, ohne private Schlüssel). Die zusätzlichen CAs ergänzen
+den Node-Vertrauensspeicher nur für den Tableau-API-Client aller Sites. Zum Austausch alle
+zusätzlichen CAs entfernen und die gewünschte Auswahl erneut hochladen.
+**Serverzertifikat prüfen** ist standardmäßig aktiv. Nur zur Diagnose ausschalten und danach
+wieder einschalten und speichern. Ohne Prüfung können Dritte Anmeldedaten und Daten abfangen.
+
 `ERR_TLS_CERT_ALTNAME_INVALID` — Hostname der Server-URL fehlt im Zertifikat; `ECONNRESET` in Phase TLS —
 meist TLS-Inspektion oder ein Proxy auf dem Weg.
 

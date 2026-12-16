@@ -17,14 +17,14 @@
     "@openvizpilot/ee": "0.1.0",
     "@openvizpilot/shared": "*",
     "dompurify": "^3.5.1",
-    "marked": "^18.4.0",
+    "marked": "^18.4.1",
     "preact": "^11.3.0"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.9.0",
-    "@tableau/extensions-api-types": "^1.12.0",
-    "@types/node": "^24.19.4",
+    "@tableau/extensions-api-types": "^1.18.1",
+    "@types/node": "^24.19.5",
     "tsx": "^4.23.15",
-    "vite": "^8.4.1"
+    "vite": "^8.4.2"
   }
 }

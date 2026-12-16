@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@openvizpilot/shared": "0.1.0",
-    "hono": "^4.13.23"
+    "hono": "^5.0.1"
   },
   "devDependencies": {
     "preact": "^11.3.0"

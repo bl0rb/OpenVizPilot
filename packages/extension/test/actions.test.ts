@@ -1,5 +1,5 @@
-import type { DashboardAction } from '@openvizpilot/shared';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { setLocaleOverride, type DashboardAction } from '@openvizpilot/shared';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createMockTableau } from '../src/mock/tableau-mock';
 import { executeDashboardAction } from '../src/tableau/actions';
 import { EVENT_TYPES, type Dashboard } from '../src/tableau/api';
@@ -8,7 +8,10 @@ import { executeToolCall } from '../src/tools/registry';
 let dashboard: Dashboard;
 let state: ReturnType<typeof createMockTableau>['state'];
 
+afterEach(() => setLocaleOverride(null));
+
 beforeEach(() => {
+  setLocaleOverride('de');
   const mock = createMockTableau();
   state = mock.state;
   const db = mock.api.extensions.dashboardContent?.dashboard;
@@ -78,6 +81,14 @@ describe('executeDashboardAction', () => {
     await expect(
       executeDashboardAction({ ...filterAction, worksheet: 'Falsch' }, dashboard),
     ).rejects.toThrow('nicht gefunden');
+  });
+
+  it('reports results and errors in English when the person chose English', async () => {
+    setLocaleOverride('en');
+    await expect(executeDashboardAction(filterAction, dashboard)).resolves.toBe(
+      'Filter applied: “Region” = Süd (worksheet “Umsatz nach Region”).',
+    );
+    await expect(executeDashboardAction({ ...filterAction, worksheet: 'Falsch' }, dashboard)).rejects.toThrow('Worksheet "Falsch" not found');
   });
 
   it('rejects unknown parameters', async () => {

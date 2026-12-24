@@ -65,8 +65,17 @@ export function rowsToMarkdownTable(
   return out;
 }
 
-/** Kürzt einen Text hart auf maxChars und hängt einen Hinweis an. */
+/**
+ * Kürzt einen Text auf höchstens maxChars und hängt einen Hinweis an. Geschnitten
+ * wird am letzten Zeilenumbruch, damit keine Tabellenzeile mitten in einer Zahl
+ * endet; nur wenn dabei mehr als die Hälfte verloren ginge (eine überlange Zeile),
+ * wird hart geschnitten.
+ */
 export function truncateText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}\n\n_[Ausgabe gekürzt: ${text.length - maxChars} Zeichen entfernt]_`;
+  const lineEnd = text.lastIndexOf('\n', maxChars);
+  const atLineEnd = lineEnd > maxChars / 2;
+  const cut = atLineEnd ? lineEnd : maxChars;
+  const lines = atLineEnd ? `, ${text.slice(cut + 1).split('\n').length} Zeile(n) am Ende fehlen` : '';
+  return `${text.slice(0, cut)}\n\n_[Ausgabe gekürzt: ${text.length - cut} Zeichen entfernt${lines}]_`;
 }

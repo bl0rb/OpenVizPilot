@@ -97,6 +97,8 @@ export interface CheckScopeInput {
   question: string;
   signal?: AbortSignal;
   tableauServerEnabled?: boolean;
+  /** Serverdaten (Views, Datenquellen) sind für diese Person lizenziert und freigegeben. */
+  serverDataEnabled?: boolean;
   /** Watch (Beobachtungsregeln) ist für diese Person verfügbar — dann sind Regel-Wünsche Dashboard-Aufgaben. */
   watchEnabled?: boolean;
 }
@@ -107,6 +109,19 @@ export interface CheckScopeInput {
  */
 const WATCH_SCOPE_RULE = `\n\nZusatzregel bei aktivierter Beobachtung (Watch):\n- Wünsche, über Kennzahlen dauerhaft informiert zu werden, haben Dashboard-Bezug: z. B. "sag mir Bescheid, wenn …", "beobachte …", eine Regel, einen Alarm oder eine Benachrichtigung per Webhook, Microsoft Teams oder E-Mail einrichten — auch ohne genannte Kennzahl.\n- Ebenso kurze Antworten auf Rückfragen dazu (Kanal, Schwelle, Zeitplan), z. B. "per Teams" oder "täglich um 8".`;
 
+/** Nur mit registrierten Serverdaten-Tools; ohne Freigabe bleiben Daten-Abfragen außerhalb des Scopes. */
+const SERVER_DATA_SCOPE_RULE = `\n- Erlaube außerdem, über tableau_view_data, tableau_datasource_fields und tableau_datasource_query Daten zugänglicher Views und Datenquellen zu lesen und auszuwerten, unabhängig vom aktuell geöffneten Dashboard — auch als umgebungsweite Untersuchung eines Analyse-Themas über mehrere Workbooks oder Datenquellen.`;
+
+/**
+ * Lange Nachrichten: Anfang UND Ende klassifizieren, denn die eigentliche Aufgabe steht oft
+ * erst hinter einem eingefügten Text. Die Marke macht die Lücke für das Guard-Modell sichtbar.
+ */
+function excerptQuestion(question: string): string {
+  if (question.length <= MAX_QUESTION_CHARS) return question;
+  const half = MAX_QUESTION_CHARS / 2;
+  return `${question.slice(0, half)}\n[… ${question.length - MAX_QUESTION_CHARS} Zeichen ausgelassen …]\n${question.slice(-half)}`;
+}
+
 export async function checkScope(input: CheckScopeInput): Promise<ScopeVerdict> {
   // Gleiche Delimiter-Härtung wie in system-prompt.ts: Inhalte dürfen nicht
   // aus ihrem Tag "ausbrechen" und die Filter-Anweisungen überschreiben.
@@ -114,7 +129,7 @@ export async function checkScope(input: CheckScopeInput): Promise<ScopeVerdict> 
     .slice(0, MAX_CONTEXT_CHARS)
     .split('</dashboard_context>')
     .join('[/dashboard_context]');
-  const question = input.question.slice(0, MAX_QUESTION_CHARS).split('</frage>').join('[/frage]');
+  const question = excerptQuestion(input.question).split('</frage>').join('[/frage]');
   const previous = previousUserMessage(input.messages);
   const previousSection = previous
     ? `\n\nVorherige Nutzerfrage (nur als Gesprächskontext für Folgefragen):\n<vorherige_frage>\n${previous
@@ -134,7 +149,7 @@ export async function checkScope(input: CheckScopeInput): Promise<ScopeVerdict> 
         max_tokens: 5,
         messages: [
           { role: 'system', content: (input.tableauServerEnabled
-            ? `${SCOPE_SYSTEM_PROMPT}\n\nZusatzregel bei aktivierter Tableau-Server-Suche:\n- Erlaube ausschließlich über tableau_server_search sowie tableau_metadata_search und tableau_metadata_field die Discovery zugänglicher Tableau-Arbeitsmappen, Ansichten und Analytics-Metadaten unabhängig vom aktuell geöffneten Dashboard, einschließlich anderer Projekte.\n- Erlaube auch ausdrücklich angefragte Server-Formel-, Felddefinitions- und Lineage-Erklärungen unabhängig vom Live-Dashboard; eine Formel kann RAWSQL-Funktionen als Metadaten enthalten und darf nur erklärt, niemals ausgeführt werden.\n- Rohdaten-Abfragen, SQL-Ausführung, separate Verbindungs-/SQL-Details, allgemeine Tableau-Server-Verwaltung und sonstige nicht dashboardbezogene Aufgaben bleiben außerhalb des Scopes.`
+            ? `${SCOPE_SYSTEM_PROMPT}\n\nZusatzregel bei aktivierter Tableau-Server-Suche:\n- Erlaube ausschließlich über tableau_server_search, tableau_datasource_search sowie tableau_metadata_search und tableau_metadata_field die Discovery zugänglicher Tableau-Arbeitsmappen, Ansichten, Datenquellen und Analytics-Metadaten unabhängig vom aktuell geöffneten Dashboard, einschließlich anderer Projekte.\n- Erlaube auch ausdrücklich angefragte Server-Formel-, Felddefinitions- und Lineage-Erklärungen unabhängig vom Live-Dashboard; eine Formel kann RAWSQL-Funktionen als Metadaten enthalten und darf nur erklärt, niemals ausgeführt werden.${input.serverDataEnabled ? SERVER_DATA_SCOPE_RULE : ''}\n- ${input.serverDataEnabled ? '' : 'Rohdaten-Abfragen, '}SQL-Ausführung, separate Verbindungs-/SQL-Details, allgemeine Tableau-Server-Verwaltung und sonstige nicht dashboardbezogene Aufgaben bleiben außerhalb des Scopes.`
             : SCOPE_SYSTEM_PROMPT) + (input.watchEnabled ? WATCH_SCOPE_RULE : '') },
           {
             role: 'user',

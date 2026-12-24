@@ -172,6 +172,38 @@ jobs:
             exit 1
           fi
 
+      - name: Render Helm chart passes OIDC secret and MCP audience without auth.mode
+        run: |
+          out=$(helm template test charts/openvizpilot \
+            --set llm.baseUrl=http://litellm:4000 \
+            --set llm.apiKey=ci-render-check \
+            --set app.defaultModel=test-model \
+            --set oidc.clientSecretSecret.existingSecret=oidc-client \
+            --set oidc.mcpAudience=api://mcp)
+          for expected in 'name: OVP_OIDC_CLIENT_SECRET' 'name: OVP_OIDC_MCP_AUDIENCE' 'enableServiceLinks: false'; do
+            grep -qF "$expected" <<< "$out" || { echo "missing $expected"; exit 1; }
+          done
+          if grep -q 'name: OVP_OIDC_ISSUER' <<< "$out"; then
+            echo "expected no OIDC issuer without auth.mode=oidc"
+            exit 1
+          fi
+
+      - name: Render Helm chart binds MCP tokens to their origin
+        run: |
+          args=(test charts/openvizpilot
+            --set llm.baseUrl=http://litellm:4000
+            --set llm.apiKey=ci-render-check
+            --set app.defaultModel=test-model
+            --set mcp.secretRefs[0].env=OVP_MCP_DOCS
+            --set mcp.secretRefs[0].secretName=mcp-docs
+            --set mcp.secretRefs[0].key=token)
+          out=$(helm template "${args[@]}" --set mcp.secretRefs[0].origin=https://mcp.example.com)
+          grep -qF 'OVP_MCP_DOCS_ORIGIN' <<< "$out" || { echo "missing OVP_MCP_DOCS_ORIGIN"; exit 1; }
+          if helm template "${args[@]}" > /dev/null 2>&1; then
+            echo "expected render to fail for an MCP token without origin"
+            exit 1
+          fi
+
       - name: Render Helm chart honours explicit image.repository override
         run: |
           helm template test charts/openvizpilot \

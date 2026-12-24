@@ -34,7 +34,8 @@ keine überprüfbare individuelle Bereichs-Mitgliedschaft liefern.
    nicht die E-Mail-Adresse verwenden, sofern diese nicht tatsächlich der `sub` ist.
 5. Einen **MCP-Server hinzufügen**, Namen und vollständigen HTTPS-Endpunkt
    eintragen. Optional die Secret-Referenz setzen, beispielsweise
-   `OVP_MCP_KNOWLEDGE_TOKEN`.
+   `OVP_MCP_KNOWLEDGE_TOKEN` (im Deployment samt erlaubter Adresse, siehe
+   [Zugangsdaten und Deployment](#zugangsdaten-und-deployment)).
 6. **Verbindung prüfen & Tools laden**, die benötigten lesenden Tools auswählen
    und die Bereiche markieren, denen dieser Server zur Verfügung stehen soll.
 7. **Aktiviert** setzen und **Freigaben speichern**. Ohne Bereichs-Zuordnung oder
@@ -77,6 +78,20 @@ Variablennamen. Der Client sendet dieses Token als `Authorization: Bearer ...`
 an genau den konfigurierten MCP-Endpunkt. Tokens anderer Namensräume können nicht
 referenziert werden; das Token der Chat-Anmeldung wird niemals weitergereicht.
 
+Zu jeder Token-Variablen gehört eine zweite Variable `<NAME>_ORIGIN` mit dem erlaubten
+HTTPS-Origin des MCP-Servers (Schema, Host und Port, ohne Pfad), zum Beispiel
+`OVP_MCP_KNOWLEDGE_TOKEN_ORIGIN=https://mcp.example.com`. Nur das Deployment legt damit
+fest, wohin ein Token gesendet wird; ein in der Admin-UI eingetragener Endpunkt mit anderem
+Origin bekommt es nicht. Fehlt die Variable oder weicht der Origin ab, stellt die Middleware
+überhaupt keine Anfrage: Der Verbindungstest nennt die betroffene Variable, im Chat fehlt die
+Quelle, und das Server-Log enthält `mcp token withheld` mit Server-ID und Grund. Variablen
+mit der Endung `_ORIGIN` lassen sich nicht als Token-Referenz verwenden.
+
+> **Upgrade:** Bestehende Installationen mit MCP-Tokens müssen `<NAME>_ORIGIN` ergänzen, in
+> Helm das Feld `origin` je Eintrag in `mcp.secretRefs`. Ohne diese Angabe bricht das
+> Rendern des Charts ab; ohne Helm bleiben die betroffenen Quellen nach dem Upgrade aus.
+> MCP-Server ohne Token sind nicht betroffen.
+
 Die Variablen müssen im Prozess-Environment vorliegen, lokal beispielsweise über
 die vorhandene `.env`-Ladung. Für Helm können bestehende Kubernetes-Secrets eingebunden werden:
 
@@ -86,6 +101,7 @@ mcp:
     - env: OVP_MCP_KNOWLEDGE_TOKEN
       secretName: mcp-knowledge
       key: token
+      origin: https://mcp.example.com
 ```
 
 Das Secret muss separat bereitgestellt werden. Nach Token-Rotation müssen die

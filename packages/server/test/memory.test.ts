@@ -1,11 +1,13 @@
 import type { SlashCommand } from '@openvizpilot/shared';
 import fs from 'node:fs';
+import net, { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../src/logger';
-import { createPgMemoryStore, type PgPoolLike } from '../src/memory/pg-store';
+import { createPgMemoryStore, openPgPool, type PgPoolLike } from '../src/memory/pg-store';
 import { createSqliteMemoryStore, openSqliteDatabase } from '../src/memory/sqlite-store';
+import { StoredSettingsError } from '../src/memory/store';
 
 const logger = createLogger('error');
 
@@ -333,5 +335,94 @@ describe('pg memory store (stubbed pool)', () => {
 
     const texts = queries.map((q) => q.text);
     expect(texts.some((t) => t.includes('ON CONFLICT (day, metric, key)'))).toBe(true);
+  });
+});
+
+describe('stored admin settings (sign-in, LLM endpoint)', () => {
+  const invalid = ['{"mode":"kerberos","apiKey":"geheimer-inhalt"}', 'kein JSON: geheimer-inhalt'];
+
+  async function expectUnreadable(read: () => Promise<unknown>) {
+    const error = await read().then(() => null, (err: unknown) => err);
+    expect(error).toBeInstanceOf(StoredSettingsError);
+    expect((error as Error).message).not.toContain('geheimer-inhalt');
+  }
+
+  it('sqlite: distinguishes a missing row from an unreadable one and stays writable', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvizpilot-mem-'));
+    const db = openSqliteDatabase(path.join(dir, 'memory.db'));
+    const store = createSqliteMemoryStore(db, logger);
+    try {
+      expect(await store.getAuthSettings()).toBeNull();
+      expect(await store.getLlmEndpointSettings()).toBeNull();
+      for (const raw of invalid) {
+        for (const id of [1, 2]) db.prepare('INSERT OR REPLACE INTO admin_settings (id, settings) VALUES (?, ?)').run(id, raw);
+        await expectUnreadable(() => store.getAuthSettings());
+        await expectUnreadable(() => store.getLlmEndpointSettings());
+      }
+      await store.setAuthSettings({ mode: 'local' });
+      expect(await store.getAuthSettings()).toEqual({ mode: 'local' });
+      await store.setLlmEndpointSettings(null);
+      expect(await store.getLlmEndpointSettings()).toBeNull();
+    } finally {
+      await store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('postgres: distinguishes a missing row from an unreadable one', async () => {
+    let row: { settings: string } | null = null;
+    const query = async (text: string) => ({ rows: text.includes('FROM admin_settings') && row ? [row] : [], rowCount: 0 });
+    const store = createPgMemoryStore({ query, connect: async () => ({ query, release: () => undefined }), end: async () => undefined }, logger);
+    expect(await store.getAuthSettings()).toBeNull();
+    expect(await store.getLlmEndpointSettings()).toBeNull();
+    for (const settings of invalid) {
+      row = { settings };
+      await expectUnreadable(() => store.getAuthSettings());
+      await expectUnreadable(() => store.getLlmEndpointSettings());
+    }
+    row = { settings: '{"mode":"local"}' };
+    expect(await store.getAuthSettings()).toEqual({ mode: 'local' });
+  });
+});
+
+describe('postgres connection handling', () => {
+  it('serialises the schema creation of concurrently starting replicas', async () => {
+    const texts: string[] = [];
+    const query = async (text: string) => { texts.push(text); return { rows: [], rowCount: 0 }; };
+    const store = createPgMemoryStore({ query, connect: async () => ({ query, release: () => undefined }), end: async () => undefined }, logger);
+    await store.getSlashCommands();
+    // Lock und CREATE TABLE in EINEM Aufruf (implizite Transaktion), der Lock zuerst.
+    expect(texts[0]!.trim()).toMatch(/^SELECT pg_advisory_xact_lock\(\d+\);\s+CREATE TABLE/);
+  });
+
+  it('survives a lost connection, idle in the pool as well as checked out', async () => {
+    // Gerade genug Wire-Protokoll für eine Anmeldung: AuthenticationOk + ReadyForQuery.
+    const sockets: net.Socket[] = [];
+    const server = net.createServer((socket) => {
+      sockets.push(socket);
+      socket.on('error', () => undefined);
+      socket.once('data', () => socket.write(Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0, 0x5a, 0, 0, 0, 5, 0x49])));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const warnings: Array<Record<string, unknown> | undefined> = [];
+    const pool = openPgPool(`postgres://test@127.0.0.1:${(server.address() as AddressInfo).port}/test`, {
+      ...logger,
+      warn: (_msg, meta) => { warnings.push(meta); },
+    });
+    try {
+      (await pool.connect()).release();
+      sockets[0]!.destroy();
+      await vi.waitFor(() => expect(warnings).toHaveLength(1));
+
+      const checkedOut = await pool.connect();
+      sockets[1]!.destroy();
+      await vi.waitFor(() => expect(warnings).toHaveLength(2));
+      checkedOut.release();
+      // Nur die Fehlerklasse, keine Meldung (sie kann Host und Werte enthalten).
+      expect(warnings.every((meta) => Object.keys(meta ?? {}).join() === 'name')).toBe(true);
+    } finally {
+      await pool.end();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

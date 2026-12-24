@@ -1,6 +1,6 @@
 import { MAX_MESSAGES, type ChatMessage } from '@openvizpilot/shared';
 import { describe, expect, it } from 'vitest';
-import { trimHistory } from '../src/chat/agent-loop';
+import { shortenToolResults, trimHistory } from '../src/chat/agent-loop';
 
 function turn(i: number, contentSize: number): ChatMessage[] {
   return [
@@ -92,5 +92,27 @@ describe('trimHistory', () => {
     expect(trimmed[0]?.role).toBe('user');
     // Der jüngste Turn bleibt erhalten:
     expect(trimmed[trimmed.length - 1]?.content).toBe('A149');
+  });
+});
+
+describe('shortenToolResults', () => {
+  const bytes = (messages: ChatMessage[]) => new TextEncoder().encode(JSON.stringify(messages)).length;
+
+  it('leaves messages within the limit untouched', () => {
+    const messages = turn(1, 5_000);
+    expect(shortenToolResults(messages, 1_000_000)).toEqual(messages);
+  });
+
+  it('shortens the oldest tool results first and keeps every message and call id', () => {
+    // Umlaute zählen im Body doppelt — die Grenze gilt für Bytes, nicht für Zeichen.
+    const messages = [1, 2, 3].flatMap((i) => turn(i, 100)).map((m) => (m.role === 'tool' ? { ...m, content: 'ü'.repeat(20_000) } : m));
+    const limit = 90_000;
+    const result = shortenToolResults(messages, limit);
+    expect(bytes(messages)).toBeGreaterThan(limit);
+    expect(bytes(result)).toBeLessThanOrEqual(limit);
+    expect(result.map((m) => [m.role, m.role === 'tool' ? m.tool_call_id : ''])).toEqual(messages.map((m) => [m.role, m.role === 'tool' ? m.tool_call_id : '']));
+    expect(result[2]!.content.length).toBeLessThan(1_000);
+    expect(result.at(-2)!.content).toHaveLength(20_000);
+    expect(messages[2]!.content).toHaveLength(20_000);
   });
 });

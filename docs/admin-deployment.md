@@ -18,16 +18,16 @@
 
 > **Anmeldung in der Extension:** Damit nicht jeder, der die Middleware erreicht, den Chat nutzen kann, gibt es in der Admin-UI (Bereich „Anmeldung“) den Modus **Benutzerkonten** (Open Core: Konten mit Passwort, vom Admin angelegt) und — mit Enterprise-Lizenz — **Single Sign-On** per OIDC (Microsoft Entra ID, Keycloak); die Middleware verifiziert dann jeden Request gegen den Identity-Provider. Details: [docs/enterprise.md](enterprise.md). Die folgenden Optionen sind die Env-Defaults, die die Admin-UI überschreiben kann.
 
-Die Middleware selbst hat keine Tableau-Anmeldung — jeder, der sie im Netz erreicht, kann über sie kostenpflichtige LLM-Aufrufe auslösen (nicht: fremde Daten lesen — Daten holt nur der Browser des jeweiligen Users). Deshalb **mindestens eine** dieser Maßnahmen:
+Die Middleware selbst hat keine Tableau-Anmeldung — Dashboard-Daten holt nur der Browser des jeweiligen Users. Chat und Tableau API sind erst nutzbar, wenn der Modus `local` oder `oidc` aktiv ist und ein Admin die Person freigegeben hat ([user-approvals.md](user-approvals.md)); in den Modi `none` und `token` antworten sie mit `403 approval_required`. Die übrigen `/api/*`-Routen (z. B. Slash-Befehle, Kennzahlen, Statistik) sind im Modus `none` ohne Anmeldung erreichbar. Deshalb zusätzlich zur Anmeldung **mindestens eine** dieser Maßnahmen:
 
 - **Netzwerkebene**: Erreichbarkeit auf die Browser-Netze der Tableau-Nutzer beschränken (interne Zone, VPN, Reverse-Proxy-ACL).
-- **`OVP_API_AUTH_TOKEN`** setzen: Die Middleware verlangt dann `Authorization: Bearer <token>` auf `/api/*`; derselbe Token wird in den Extension-Einstellungen hinterlegt (im Workbook gespeichert — er schützt gegen Netz-Fremde, nicht gegen berechtigte Workbook-Nutzer).
+- **`OVP_API_AUTH_TOKEN`** setzen: Die Middleware verlangt dann `Authorization: Bearer <token>` auf `/api/*`; derselbe Token wird in den Extension-Einstellungen hinterlegt (im Workbook gespeichert — er schützt gegen Netz-Fremde, nicht gegen berechtigte Workbook-Nutzer). Der Token ersetzt keine Anmeldung und gibt den Chat nicht frei.
 
 Zusätzlich `OVP_MODEL_ALLOWLIST` setzen, damit Clients nur freigegebene Modelle wählen können.
 
 ## Vertrauensmodell Backend-URL
 
-Die Backend-URL der Extension ist ein Workbook-Setting und damit **vom Workbook-Autor kontrolliert** — an sie gehen Fragen und die (RLS-gefilterten) Tool-Daten des jeweiligen Viewers. Die Extension erzwingt HTTPS (bzw. localhost in der Entwicklung) und fällt bei ungültigen URLs auf den eigenen Origin zurück; in Produktion sollte das Feld **leer** bleiben (= gleicher Origin wie die per Safelist freigegebene Extension). Workbooks aus nicht vertrauenswürdigen Quellen sind wie immer ein Risiko — Publishing-Rechte entsprechend steuern.
+Die Backend-URL der Extension ist ein Workbook-Setting und damit **vom Workbook-Autor kontrolliert** — an sie gehen Fragen und die (RLS-gefilterten) Tool-Daten des jeweiligen Viewers. Die Extension erzwingt HTTPS (bzw. localhost in der Entwicklung) und fällt bei ungültigen URLs auf den eigenen Origin zurück; in Produktion sollte das Feld **leer** bleiben (= gleicher Origin wie die per Safelist freigegebene Extension). Die Anmeldung ist an den Origin des Backends gebunden, das sie ausgestellt hat: Ein anderes Backend erhält das Sitzungstoken nie, und SSO bricht ab, wenn die Redirect-URI nicht zum aufgelösten Backend gehört. Nach dem Update auf diese Version melden sich angemeldete Personen einmal neu an. Workbooks aus nicht vertrauenswürdigen Quellen sind wie immer ein Risiko — Publishing-Rechte entsprechend steuern.
 
 ## Schritt 1: Middleware auf EKS deployen (Helm)
 
@@ -102,7 +102,9 @@ docker compose --profile caddy up -d
 > siehe [docs/enterprise.md](enterprise.md)). Ohne passende Lizenz extrahiert die Middleware keine
 > Fakten mehr, ignoriert den Antwortfokus und antwortet auf `/api/memory/prefs` mit `402`; die
 > Extension blendet aus, was sie nicht speichern kann. **Auskunft und Löschung bleiben offen:**
-> `GET` und `DELETE /api/memory` funktionieren unabhängig von der Lizenz, und das
+> `GET` und `DELETE /api/memory` funktionieren im Enterprise-Image unabhängig von der Lizenz
+> (nur die Freigabe „KI-Chat“ bleibt nötig; Einzelheiten und der Wechsel auf die Core-Edition:
+> [enterprise.md](enterprise.md#auskunft-und-löschung-ohne-lizenz)), und das
 > Einstellungen-Panel zeigt bereits gespeicherte Fakten samt Löschknopf weiter an — es kommen nur
 > keine neuen dazu. Die Datenbank selbst (`memory.enabled` im Chart) bleibt Kernbestandteil: sie
 > trägt auch Admin-Konto, Anmeldung, Slash-Befehle, Playbooks und die anonyme Statistik.
@@ -161,7 +163,8 @@ Watch wertet Regeln nach Zeitplan im Namen des jeweiligen Nutzers aus (derselbe 
 alle Hürden bei jedem Lauf) und stellt bei einem Übergang in den Alarmzustand eine kurze Meldung
 per Webhook, Microsoft Teams oder E-Mail zu. Der globale Schalter ist per Default an
 (`OVP_WATCH_ENABLED`, zusätzlich zur Admin-Einstellung „Watch“ → „global an/aus“) und läuft nur
-mit Datenbank. Für den E-Mail-Kanal zusätzlich `OVP_SMTP_URL` (z. B.
+mit Datenbank. Ausgeschaltet wertet Watch nichts aus und stellt nichts zu, löscht aber weiter nach
+den zugesagten Fristen. Für den E-Mail-Kanal zusätzlich `OVP_SMTP_URL` (z. B.
 `smtps://user:pass@mail.example.com:465`) und `OVP_SMTP_FROM` setzen — im Helm-Chart über
 `smtp.urlSecret.{existingSecret,key}` und `smtp.from` (siehe Vault-Tabelle im README). Ohne SMTP
 bleiben Webhook und Microsoft Teams unverändert nutzbar.
@@ -204,7 +207,7 @@ Ohne `OVP_ADMIN_TOKEN` **und** ohne User-Memory existiert die Route nicht (404).
 - **Modelle → LLM-Endpunkt**: Zeigt, was gerade gilt — wirksame Adresse, Quelle (Env oder Admin-UI), die letzten vier Zeichen des API-Keys, Standardmodell, Zeitlimit je Aufruf und den Env-Default. **„Verbindung testen“** ruft `GET <Adresse>/models` auf und meldet HTTP-Status, Antwortzeit, Anzahl der Modelle, ob das Standardmodell gemeldet wird, und bei Fehlern die Ursache (Key abgelehnt, Pfad nicht gefunden — meist fehlt `/v1` —, Zeitüberschreitung, Netzwerk mit Node-Code wie `ECONNREFUSED`). Adresse und Key lassen sich vor dem Speichern testen. **„Überschreibung speichern“** ersetzt `OVP_LLM_BASE_URL`/`OVP_LLM_API_KEY` sofort für alle Chats (andere Replicas nach spätestens 15 s); das braucht eine Datenbank und `OVP_SECRET_KEY`, der Key wird verschlüsselt gespeichert. Bei einer neuen Adresse ist der Key Pflicht — ein vorhandener Key geht nie an eine andere Adresse. Ist der gespeicherte Key nicht mehr entschlüsselbar (`OVP_SECRET_KEY` geändert), fällt die Middleware **nicht** auf den Env-Endpunkt zurück, sondern lehnt LLM-Aufrufe ab, bis der Key neu eingegeben oder auf Env zurückgesetzt wird. Die Übersicht zeigt dieselbe Prüfung mit Adresse und Quelle.
 - **Modelle**: Welche Modelle die Extension anbietet — per „Vom Endpunkt laden“ die Liste des LLM-Endpunkts abrufen, Einträge übernehmen und mit sprechenden **Anzeigenamen** versehen (z. B. „Standard (empfohlen)“ statt der technischen Modell-ID). Ein gespeicherter Katalog **übersteuert `OVP_MODEL_ALLOWLIST`**: Nur noch seine Modell-IDs sind wählbar — am Chat-Endpunkt erzwungen, auch für Requests ohne `model`-Feld. Enthält der Katalog das konfigurierte `OVP_DEFAULT_MODEL` nicht, gilt sein **erster Eintrag** als Standard-Modell (so kann ein Modell rein über die Admin-UI stillgelegt werden). Ist der Katalog wegen eines DB-Fehlers kurzzeitig nicht lesbar, wird **fail-closed** nur `OVP_MODEL_ALLOWLIST` bzw. das Default-Modell akzeptiert. Ohne Katalog gilt wie bisher die Endpunkt-Liste ∩ `OVP_MODEL_ALLOWLIST`.
 - **Tableau-Extension**: Manifest-Download mit validierter HTTPS-URL (siehe „Schritt 2“).
-- **Nutzung**: Anonyme, aggregierte Tageszähler — Chat-Turns pro Modell, Tool-Aufrufe pro Tool, verwendete Slash-Befehle, ausgeführte Action-Chips, vom Scope-Guard abgelehnte Fragen (`scope_blocked`), Fehler — **ohne Nutzer-IDs und ohne Frage-/Antwort-Inhalte**. Dazu eine **Dashboard-Tabelle**: Fragen je Dashboard, Anzahl Anwender, Ø und Maximum Fragen je Anwender. „Anwender“ sind dabei **nicht umkehrbare Pseudonyme**: HMAC-SHA256 der obfuskierten Tableau-User-ID mit einem geheimen, pro Installation einmalig erzeugten Salt (DB-Singleton, replikaübergreifend) — es werden weder Namen noch Tableau-IDs gespeichert, und die Pseudonyme verlassen den Server nicht (die Admin-UI sieht nur Zähler). Sie sind bewusst nicht mit dem User-Memory verknüpfbar. Kennzahlen **je Anwender** (Anzahl, Ø, Maximum) werden erst ab **3 Anwendern** je Dashboard ausgewiesen — darunter „< 3“, damit sich eine einzelne Person nicht über die Zähler erraten lässt (die Fragen-Summe je Dashboard bleibt sichtbar; bei Dashboards mit nur einem Nutzer ist diese Summe naturgemäß dessen Nutzung). Gezählt werden nur frische, vom Scope-Guard akzeptierte Fragen — keine Tool-Runden, keine Wiederholungen nach Fehlern, keine abgelehnten Off-Topic-Fragen. Datenschutzrechtlich handelt es sich um pseudonymisierte Nutzungsdaten; bei Bedarf über die Retention der Memory-Datenbank (Tabelle `usage_dashboards`) begrenzen.
+- **Nutzung**: Anonyme, aggregierte Tageszähler — Fragen pro Modell (nur neue, vom Scope-Guard angenommene Fragen, keine Tool-Runden oder Wiederholungen; frühere Versionen zählten diese mit, die Werte sinken daher nach dem Update), Tool-Aufrufe pro Tool, verwendete Slash-Befehle, ausgeführte Action-Chips, vom Scope-Guard abgelehnte Fragen (`scope_blocked`), Fehler — **ohne Nutzer-IDs und ohne Frage-/Antwort-Inhalte**. Dazu eine **Dashboard-Tabelle**: Fragen je Dashboard, Anzahl Anwender, Ø und Maximum Fragen je Anwender. „Anwender“ sind dabei **nicht umkehrbare Pseudonyme**: HMAC-SHA256 der obfuskierten Tableau-User-ID mit einem geheimen, pro Installation einmalig erzeugten Salt (DB-Singleton, replikaübergreifend) — es werden weder Namen noch Tableau-IDs gespeichert, und die Pseudonyme verlassen den Server nicht (die Admin-UI sieht nur Zähler). Sie sind bewusst nicht mit dem User-Memory verknüpfbar. Kennzahlen **je Anwender** (Anzahl, Ø, Maximum) werden erst ab **3 Anwendern** je Dashboard ausgewiesen — darunter „< 3“, damit sich eine einzelne Person nicht über die Zähler erraten lässt (die Fragen-Summe je Dashboard bleibt sichtbar; bei Dashboards mit nur einem Nutzer ist diese Summe naturgemäß dessen Nutzung). Gezählt werden nur frische, vom Scope-Guard akzeptierte Fragen — keine Tool-Runden, keine Wiederholungen nach Fehlern, keine abgelehnten Off-Topic-Fragen. Datenschutzrechtlich handelt es sich um pseudonymisierte Nutzungsdaten; bei Bedarf über die Retention der Memory-Datenbank (Tabelle `usage_dashboards`) begrenzen.
 
 `/admin` gehört nicht in die Tableau-Safelist und sollte idealerweise nur aus dem Admin-Netz erreichbar sein (Ingress-/Proxy-Regel).
 
@@ -215,6 +218,7 @@ Zusätzlich zur THEMEN-SCOPE-Regel im System-Prompt prüft die Middleware standa
 - `OVP_SCOPE_MODEL` (Values: `app.scopeModel`): Modell für die Klassifikation — ein günstiges Modell genügt (Default: `OVP_MEMORY_MODEL` bzw. `OVP_DEFAULT_MODEL`).
 - Verhalten bei Guard-Fehlern/Timeouts: **fail-open** (der Chat bleibt verfügbar, die System-Prompt-Regel greift weiterhin); der Vorfall wird geloggt.
 - Geprüft wird die **neueste Nutzerfrage bei jedem Request** — auch bei Tool-Runden-Fortsetzungen, denn die Historie kommt vollständig vom Client und eine ungeprüfte „Fortsetzung“ wäre sonst eine triviale Umgehung. Pro Runde fällt ein kleiner Klassifikations-Call an (max. 5 Runden pro Frage). Requests ganz ohne Nutzernachricht lehnt die Middleware bei aktivem Guard mit 400 ab.
+- Bei Fragen über 2.000 Zeichen werden Anfang und Ende (je 1.000 Zeichen) klassifiziert; für einen Text in der Mitte gilt nur die Regel im System-Prompt.
 - Grenze: **Ältere** Nachrichten der client-gelieferten Historie werden nicht erneut klassifiziert — dort bleibt die THEMEN-SCOPE-Regel des System-Prompts die Verteidigungslinie.
 - Abgelehnte Fragen erscheinen in der Admin-Statistik als Metrik `scope_blocked` (nur Zähler, nie Inhalte).
 - Abschalten mit `OVP_SCOPE_GUARD=off` (Values: `app.scopeGuard: false`) — z. B. wenn Latenz/Kosten des Zusatz-Calls nicht gewünscht sind.
@@ -223,7 +227,7 @@ Zusätzlich zur THEMEN-SCOPE-Regel im System-Prompt prüft die Middleware standa
 
 - Logs der Middleware enthalten nur Metadaten; Log-Level über `OVP_LOG_LEVEL`.
 - Modell-Angebot für Nutzer über den **Modell-Katalog der Admin-UI** steuern (empfohlen: sprechende Anzeigenamen) oder über `OVP_MODEL_ALLOWLIST` einschränken; der Katalog übersteuert die Allowlist. Leer (beides) = alles, was der Endpunkt meldet.
-- Updates: `helm upgrade … --version <neu> --reuse-values` — die .trex-URL bleibt stabil, am Safelist-Eintrag ändert sich nichts.
+- Updates: `helm upgrade … --version <neu> -f my-values.yaml` — nicht `--reuse-values`: Damit fehlen die Standardwerte neuer Chart-Optionen, und das Rendern kann abbrechen (ab Helm 3.14 geht `--reset-then-reuse-values`). Die .trex-URL bleibt stabil, am Safelist-Eintrag ändert sich nichts.
 
 ## Umbenannte Variablen
 
@@ -269,7 +273,7 @@ wurde zu `llm.*` und schlägt beim Rendern mit einer Fehlermeldung fehl, wenn no
 - [ ] Admin-Zugang geklärt: entweder `app.adminTokenSecret` gesetzt (Token-Modus) **oder** die Ersteinrichtung im Passwort-Modus **sofort nach dem Deploy** durchgeführt — und `/admin` per Ingress-/Netzwerkregel auf Admins beschränkt.
 - [ ] Ingress mit CA-signiertem TLS-Zertifikat; SSE-Buffering für `/api/chat` deaktiviert (nginx: `proxy-buffering: "off"`).
 - [ ] CloudNativePG: Storage-Größe passend, **Backups/Retention** konfiguriert (CNPG `backup`-Spec). Docker Compose: `pg_dump`-Sicherung eingerichtet.
-- [ ] `https://<host>/healthz` und `/api/models` liefern korrekte Antworten.
+- [ ] `https://<host>/healthz` antwortet mit 200, und nach Anmeldung und Freigabe erscheint in der Extension die Modell-Liste (`/api/models` ohne Freigabe: 403).
 
 **Tableau**
 

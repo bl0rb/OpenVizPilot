@@ -1,6 +1,4 @@
 import {
-  authSettingsSchema,
-  type AuthSettings,
   dashboardPlaybookSchema,
   metricCatalogSchema,
   modelCatalogSchema,
@@ -16,7 +14,7 @@ import path from 'node:path';
 import { llmEndpointSettingsSchema, type LlmEndpointSettings } from '../llm/endpoint';
 import type { Logger } from '../logger';
 import { generateUsageSalt } from '../usage-pseudonym';
-import { usageIncrement, userAccessId, type LocalUser, type LocalUserAuth, type MemoryStore, type UserAccess, type UserAccessGrants, type UserAccessIdentity } from './store';
+import { parseStoredSettings, storedAuthSettingsSchema, usageIncrement, userAccessId, type LocalUser, type LocalUserAuth, type MemoryStore, type StoredAuthSettings, type UserAccess, type UserAccessGrants, type UserAccessIdentity } from './store';
 
 /**
  * SQLite-Backend über das Node-Builtin `node:sqlite` — für die lokale
@@ -39,6 +37,12 @@ interface SqliteDatabase {
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as {
   DatabaseSync: new (path: string) => SqliteDatabase;
 };
+
+/**
+ * Neuer Zählerstand eines Login-Versuchs (Parameter: jetzt, Fenster). Eine noch gesetzte Sperre ist
+ * hier immer abgelaufen (WHERE des Aufrufers) und startet den Zähler neu.
+ */
+const NEXT_LOGIN_ATTEMPT = 'CASE WHEN last_failed_at IS NULL OR locked_until IS NOT NULL OR ? - last_failed_at > ? THEN 1 ELSE failed_count + 1 END';
 
 /** Ungültig gespeicherte Playbooks (altes Schema) gelten als "nicht vorhanden". */
 function parsePlaybook(raw: string): DashboardPlaybook | null {
@@ -369,23 +373,20 @@ export function createSqliteMemoryStore(db: SqliteDatabase, logger: Logger): Mem
       return Number(result.changes) === 1;
     },
 
-    async registerFailedAdminLogin(nowMs: number, windowMs: number): Promise<number> {
-      // Atomar in EINEM Statement zählen (siehe store.ts-Interface): ein
-      // abgelaufenes Fehlversuchs-Fenster startet den Zähler bei 1.
+    async reserveAdminLoginAttempt(nowMs: number, windowMs: number, maxAttempts: number, lockedUntilMs: number): Promise<number | null> {
+      // Atomar in EINEM Statement (siehe store.ts-Interface): ein
+      // abgelaufenes Versuchs-Fenster startet den Zähler bei 1.
       const rows = db
         .prepare(
           `UPDATE admin_account
-           SET failed_count = CASE WHEN last_failed_at IS NULL OR ? - last_failed_at > ? THEN 1 ELSE failed_count + 1 END,
-               last_failed_at = ?
-           WHERE id = 1
+           SET failed_count = ${NEXT_LOGIN_ATTEMPT},
+               last_failed_at = ?,
+               locked_until = CASE WHEN ${NEXT_LOGIN_ATTEMPT} >= ? THEN ? END
+           WHERE id = 1 AND (locked_until IS NULL OR locked_until <= ?)
            RETURNING failed_count`,
         )
-        .all(nowMs, windowMs, nowMs) as Array<{ failed_count: number | bigint }>;
-      return rows[0] ? Number(rows[0].failed_count) : 0;
-    },
-
-    async lockAdminAccount(untilMs: number): Promise<void> {
-      db.prepare('UPDATE admin_account SET locked_until = ?, failed_count = 0 WHERE id = 1').run(untilMs);
+        .all(nowMs, windowMs, nowMs, nowMs, windowMs, maxAttempts, lockedUntilMs, nowMs) as Array<{ failed_count: number | bigint }>;
+      return rows[0] ? Number(rows[0].failed_count) : null;
     },
 
     async resetAdminLoginFailures(): Promise<void> {
@@ -469,7 +470,18 @@ export function createSqliteMemoryStore(db: SqliteDatabase, logger: Logger): Mem
     },
 
     async setUserPassword(username: string, passwordHash: string): Promise<boolean> {
-      return Number(db.prepare('UPDATE users SET password_hash = ? WHERE username = ?').run(passwordHash, username).changes) === 1;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const result = db
+          .prepare('UPDATE users SET password_hash = ?, failed_count = 0, last_failed_at = NULL, locked_until = NULL WHERE username = ?')
+          .run(passwordHash, username);
+        db.prepare('DELETE FROM user_sessions WHERE username = ?').run(username);
+        db.exec('COMMIT');
+        return Number(result.changes) === 1;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
 
     async setUserDisabled(username: string, disabled: boolean): Promise<boolean> {
@@ -520,15 +532,16 @@ export function createSqliteMemoryStore(db: SqliteDatabase, logger: Logger): Mem
     },
 
     async setUserAccess(id: string, grants: UserAccessGrants): Promise<boolean> {
-      // `serverData` weggelassen = unverändert (wie `admin`); explizit auf false gesetzt löscht
-      // zusätzlich die Einwilligung — die Person muss nach einem Widerruf neu zustimmen.
+      // Weggelassen = unverändert; `serverData` explizit auf false gesetzt löscht zusätzlich die
+      // Einwilligung — die Person muss nach einem Widerruf neu zustimmen.
       return Number(db.prepare(
-        `UPDATE user_access SET ai = ?, tableau_api = ?,
+        `UPDATE user_access SET ai = COALESCE(?, ai), tableau_api = COALESCE(?, tableau_api),
          server_data = COALESCE(?, server_data),
          server_data_consent_at = CASE WHEN ? = 1 THEN NULL ELSE server_data_consent_at END,
          admin = COALESCE(?, admin) WHERE id = ?`,
       ).run(
-        grants.ai ? 1 : 0, grants.tableauApi ? 1 : 0,
+        grants.ai === undefined ? null : grants.ai ? 1 : 0,
+        grants.tableauApi === undefined ? null : grants.tableauApi ? 1 : 0,
         grants.serverData === undefined ? null : grants.serverData ? 1 : 0,
         grants.serverData === false ? 1 : 0,
         grants.admin === undefined ? null : grants.admin ? 1 : 0, id,
@@ -545,29 +558,33 @@ export function createSqliteMemoryStore(db: SqliteDatabase, logger: Logger): Mem
       db.prepare('UPDATE user_access SET server_data_consent_at = ? WHERE id = ?').run(at.toISOString(), id);
     },
 
-    async registerFailedUserLogin(username: string, nowMs: number, windowMs: number): Promise<number> {
+    async reserveUserLoginAttempt(username: string, nowMs: number, windowMs: number, maxAttempts: number, lockedUntilMs: number): Promise<number | null> {
       const rows = db
         .prepare(
           `UPDATE users
-           SET failed_count = CASE WHEN last_failed_at IS NULL OR ? - last_failed_at > ? THEN 1 ELSE failed_count + 1 END,
-               last_failed_at = ?
-           WHERE username = ?
+           SET failed_count = ${NEXT_LOGIN_ATTEMPT},
+               last_failed_at = ?,
+               locked_until = CASE WHEN ${NEXT_LOGIN_ATTEMPT} >= ? THEN ? END
+           WHERE username = ? AND disabled = 0 AND (locked_until IS NULL OR locked_until <= ?)
            RETURNING failed_count`,
         )
-        .all(nowMs, windowMs, nowMs, username) as Array<{ failed_count: number | bigint }>;
-      return rows[0] ? Number(rows[0].failed_count) : 0;
-    },
-
-    async lockUser(username: string, untilMs: number): Promise<void> {
-      db.prepare('UPDATE users SET locked_until = ?, failed_count = 0 WHERE username = ?').run(untilMs, username);
+        .all(nowMs, windowMs, nowMs, nowMs, windowMs, maxAttempts, lockedUntilMs, username, nowMs) as Array<{ failed_count: number | bigint }>;
+      return rows[0] ? Number(rows[0].failed_count) : null;
     },
 
     async resetUserLoginFailures(username: string): Promise<void> {
       db.prepare('UPDATE users SET failed_count = 0, last_failed_at = NULL, locked_until = NULL WHERE username = ?').run(username);
     },
 
-    async createUserSession(tokenHash: string, username: string, expiresAtMs: number): Promise<void> {
-      db.prepare('INSERT INTO user_sessions (token_hash, username, expires_at) VALUES (?, ?, ?)').run(tokenHash, username, expiresAtMs);
+    async createUserSession(tokenHash: string, username: string, expiresAtMs: number, verifiedPasswordHash?: string): Promise<boolean> {
+      const result = db
+        .prepare(
+          `INSERT INTO user_sessions (token_hash, username, expires_at)
+           SELECT ?, username, ? FROM users
+           WHERE username = ? AND disabled = 0 AND password_hash = COALESCE(?, password_hash)`,
+        )
+        .run(tokenHash, expiresAtMs, username, verifiedPasswordHash ?? null);
+      return Number(result.changes) === 1;
     },
 
     async getUserSession(tokenHash: string, nowMs: number): Promise<string | null> {
@@ -586,18 +603,12 @@ export function createSqliteMemoryStore(db: SqliteDatabase, logger: Logger): Mem
       db.prepare('DELETE FROM user_sessions WHERE username = ?').run(username);
     },
 
-    async getAuthSettings(): Promise<AuthSettings | null> {
+    async getAuthSettings(): Promise<StoredAuthSettings | null> {
       const rows = db.prepare('SELECT settings FROM admin_settings WHERE id = 1').all() as Array<{ settings: string }>;
-      if (!rows[0]) return null;
-      try {
-        const parsed = authSettingsSchema.safeParse(JSON.parse(rows[0].settings));
-        return parsed.success ? parsed.data : null;
-      } catch {
-        return null;
-      }
+      return rows[0] ? parseStoredSettings(storedAuthSettingsSchema, rows[0].settings) : null;
     },
 
-    async setAuthSettings(settings: AuthSettings | null): Promise<void> {
+    async setAuthSettings(settings: StoredAuthSettings | null): Promise<void> {
       if (settings === null) {
         db.prepare('DELETE FROM admin_settings WHERE id = 1').run();
         return;
@@ -610,13 +621,7 @@ export function createSqliteMemoryStore(db: SqliteDatabase, logger: Logger): Mem
 
     async getLlmEndpointSettings(): Promise<LlmEndpointSettings | null> {
       const rows = db.prepare('SELECT settings FROM admin_settings WHERE id = 2').all() as Array<{ settings: string }>;
-      if (!rows[0]) return null;
-      try {
-        const parsed = llmEndpointSettingsSchema.safeParse(JSON.parse(rows[0].settings));
-        return parsed.success ? parsed.data : null;
-      } catch {
-        return null;
-      }
+      return rows[0] ? parseStoredSettings(llmEndpointSettingsSchema, rows[0].settings) : null;
     },
 
     async setLlmEndpointSettings(settings: LlmEndpointSettings | null): Promise<void> {

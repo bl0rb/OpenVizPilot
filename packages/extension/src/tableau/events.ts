@@ -1,3 +1,4 @@
+import { t } from '@openvizpilot/shared';
 import type { Dashboard, MarksCollection, Unregister, Worksheet } from './api';
 import { eventType } from './api';
 
@@ -102,7 +103,7 @@ export function registerContextInvalidation(
     try {
       const getMarks = (event as { getMarksAsync?: () => Promise<MarksCollection> } | null)?.getMarksAsync;
       const marks = getMarks ? await getMarks.call(event) : await ws.getSelectedMarksAsync();
-      const hasSelection = marks.data.some((t) => t.data.length > 0);
+      const hasSelection = marks.data.some((table) => table.data.length > 0);
       if (stopped) return;
       handlers.onSelection(hasSelection ? (worksheetNameOf(event) ?? ws.name) : null);
     } catch {
@@ -172,12 +173,12 @@ export function registerContextInvalidation(
 export function describeContextChange(change: ContextChange): string {
   switch (change.kind) {
     case 'filter':
-      return change.name ? `Filter „${change.name}" geändert` : 'Filter geändert';
+      return change.name ? t('app.context.change.filterNamed', undefined, { name: change.name }) : t('app.context.change.filter');
     case 'parameter':
-      return change.name ? `Parameter „${change.name}" geändert` : 'Parameter geändert';
+      return change.name ? t('app.context.change.parameterNamed', undefined, { name: change.name }) : t('app.context.change.parameter');
     case 'layout':
-      return 'Dashboard-Layout geändert';
+      return t('app.context.change.layout');
     case 'data':
-      return change.name ? `Daten in „${change.name}" geändert` : 'Dashboard geändert';
+      return change.name ? t('app.context.change.dataNamed', undefined, { name: change.name }) : t('app.context.changed');
   }
 }

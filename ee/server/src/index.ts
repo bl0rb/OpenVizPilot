@@ -83,6 +83,7 @@ export interface LeaseRecord {
   leaseState: 'none' | 'active' | 'activation_limit' | 'deactivated';
   leaseMessage: string | null;
   activationFirstAttemptAt: number | null;
+  deactivatedAt: number | null;
 }
 
 /**
@@ -108,7 +109,7 @@ export function loadLicenseFromEnv(
 /** Kein Lease-Vertrauensanker in der Core-Edition — jede Lease ist ungültig. */
 export function verifyLease(
   _tokenText: string,
-  _options: { installationId: string; licenseId: string; keys?: Record<string, string>; now?: Date },
+  _options: { installationId: string; licenseId: string; environment: OvpEnvironment; deactivatedAt: number | null; keys?: Record<string, string>; now?: Date },
 ): LeaseStatusLike {
   return { status: 'invalid', reason: 'Core-Edition' };
 }
@@ -194,7 +195,7 @@ export interface TelemetryStore {
   recordActivationAttempt(nowMs: number): Promise<void>;
   saveLease(token: string): Promise<void>;
   recordActivationLimit(message: string): Promise<void>;
-  recordDeactivation(): Promise<void>;
+  recordDeactivation(nowMs: number): Promise<void>;
 }
 
 function emptyTelemetryStore(): TelemetryStore {
@@ -212,7 +213,7 @@ function emptyTelemetryStore(): TelemetryStore {
       return { lastAttemptAt: null, lastOkAt: null, lastDetail: null };
     },
     async getLease() {
-      return { leaseToken: null, leaseState: 'none', leaseMessage: null, activationFirstAttemptAt: null };
+      return { leaseToken: null, leaseState: 'none', leaseMessage: null, activationFirstAttemptAt: null, deactivatedAt: null };
     },
     async recordActivationAttempt() {
       /* no-op */
@@ -420,6 +421,7 @@ export interface PersonalizationStore {
   listFacts(userId: string): Promise<string[]>;
   replaceFacts(userId: string, facts: string[]): Promise<void>;
   deleteAll(userId: string): Promise<number>;
+  deleteUserData(userId: string): Promise<void>;
   epoch(userId: string): Promise<number>;
   replaceFactsIfUnchanged(userId: string, facts: string[], expectedEpoch: number): Promise<boolean>;
   getPrefs(userId: string, dashboardKey: string): Promise<Record<string, unknown> | null>;
@@ -436,6 +438,9 @@ function emptyPersonalizationStore(): PersonalizationStore {
     },
     async deleteAll() {
       return 0;
+    },
+    async deleteUserData() {
+      /* no-op */
     },
     async epoch() {
       return 0;
@@ -488,7 +493,7 @@ export const MCP_PROMPT_SECTION = '';
 
 /** Admin-verwaltete MCP-Server-/Site-Konfiguration — im Stub immer leer. */
 export interface McpStore {
-  getMcpSettings(): Promise<{ settings: { servers: unknown[]; sites: unknown[] }; revision: number }>;
+  getMcpSettings(): Promise<{ settings: { servers: unknown[]; sites: Array<{ members: string[] }> }; revision: number }>;
   setMcpSettings(settings: unknown, expectedRevision: number): Promise<boolean>;
 }
 
@@ -935,12 +940,14 @@ export function createTableauAdminRoute(service: TableauService | null, _logger?
       licensed: access.licensed,
       oidcReady: access.oidcReady,
       eas: null,
+      easKeyUnreadable: false,
       secretKeyConfigured: Boolean(process.env.OVP_SECRET_KEY),
       workbookBrowserInstalled: false,
     });
   });
   app.put('/', (c) => c.json({ error: 'Enterprise-Freigabe tableauServer und sso erforderlich.', code: 'license_required' }, 402));
   app.delete('/', (c) => c.json({ error: 'Enterprise-Freigabe tableauServer und sso erforderlich.', code: 'license_required' }, 402));
+  app.post('/eas-key/replace', (c) => c.json({ error: 'Enterprise-Freigabe tableauServer und sso erforderlich.', code: 'license_required' }, 402));
   app.post('/check', (c) => c.json({ error: 'Enterprise-Freigabe tableauServer und sso erforderlich.', code: 'license_required' }, 402));
   app.get('/audit', (c) => c.json({ entries: [], count30d: 0, retentionDays: 90, available: false }));
   return app;

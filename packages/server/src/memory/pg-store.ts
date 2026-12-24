@@ -1,6 +1,4 @@
 import {
-  authSettingsSchema,
-  type AuthSettings,
   dashboardPlaybookSchema,
   metricCatalogSchema,
   modelCatalogSchema,
@@ -14,7 +12,7 @@ import { Pool } from 'pg';
 import { llmEndpointSettingsSchema, type LlmEndpointSettings } from '../llm/endpoint';
 import type { Logger } from '../logger';
 import { generateUsageSalt } from '../usage-pseudonym';
-import { usageIncrement, userAccessId, type LocalUser, type LocalUserAuth, type MemoryStore, type UserAccess, type UserAccessGrants, type UserAccessIdentity } from './store';
+import { parseStoredSettings, storedAuthSettingsSchema, usageIncrement, userAccessId, type LocalUser, type LocalUserAuth, type MemoryStore, type StoredAuthSettings, type UserAccess, type UserAccessGrants, type UserAccessIdentity } from './store';
 
 /**
  * Postgres-Backend der Middleware-Datenbank — Produktionspfad auf EKS:
@@ -68,7 +66,18 @@ function toUserAccess(row: UserAccessRow): UserAccess {
   };
 }
 
+/**
+ * Neuer Zählerstand eines Login-Versuchs ($1 = jetzt, $2 = Fenster). Eine noch gesetzte Sperre ist
+ * hier immer abgelaufen (WHERE des Aufrufers) und startet den Zähler neu.
+ */
+const NEXT_LOGIN_ATTEMPT = 'CASE WHEN last_failed_at IS NULL OR locked_until IS NOT NULL OR $1 - last_failed_at > $2 THEN 1 ELSE failed_count + 1 END';
+
+/**
+ * CREATE TABLE IF NOT EXISTS ist in Postgres nicht nebenläufigkeitssicher. Der Mehrfach-Aufruf läuft
+ * als EINE implizite Transaktion — der Lock serialisiert gleichzeitig startende Replicas und endet mit ihr.
+ */
 const SCHEMA_SQL = `
+  SELECT pg_advisory_xact_lock(7236001);
   CREATE TABLE IF NOT EXISTS admin_slash_commands (
     id SMALLINT PRIMARY KEY,
     commands TEXT NOT NULL,
@@ -176,8 +185,16 @@ function parsePlaybook(raw: string): DashboardPlaybook | null {
 }
 
 /** Erzeugt den Pool — das Handle wird geteilt (siehe store.ts). */
-export function openPgPool(databaseUrl: string): PgPoolLike {
-  return new Pool({ connectionString: databaseUrl, max: 5, idleTimeoutMillis: 30_000 });
+export function openPgPool(databaseUrl: string, logger: Logger): PgPoolLike {
+  const pool = new Pool({ connectionString: databaseUrl, max: 5, idleTimeoutMillis: 30_000 });
+  // Ohne Listener beendet ein Verbindungsabbruch (DB-Neustart, Failover) den ganzen Prozess. Der Pool
+  // meldet nur ungenutzte Verbindungen; ausgeliehene (Transaktionen) brauchen ihren eigenen Listener.
+  pool.on('connect', (client) => {
+    client.on('error', (err) => logger.warn('postgres connection lost', { name: err.name }));
+  });
+  // Bereits oben protokolliert; der Pool verwirft die defekte Verbindung selbst.
+  pool.on('error', () => undefined);
+  return pool;
 }
 
 export function createPgMemoryStore(pool: PgPoolLike, logger: Logger): MemoryStore {
@@ -439,27 +456,21 @@ export function createPgMemoryStore(pool: PgPoolLike, logger: Logger): MemorySto
       return (result.rowCount ?? 0) === 1;
     },
 
-    async registerFailedAdminLogin(nowMs: number, windowMs: number): Promise<number> {
+    async reserveAdminLoginAttempt(nowMs: number, windowMs: number, maxAttempts: number, lockedUntilMs: number): Promise<number | null> {
       await ensureSchema();
-      // Atomar in EINEM Statement zählen (siehe store.ts-Interface) — auch
+      // Atomar in EINEM Statement (siehe store.ts-Interface) — auch
       // replikaübergreifend korrekt, da die Zeile beim UPDATE gesperrt ist.
       const result = await pool.query(
         `UPDATE admin_account
-         SET failed_count = CASE WHEN last_failed_at IS NULL OR $1 - last_failed_at > $2 THEN 1 ELSE failed_count + 1 END,
-             last_failed_at = $1
-         WHERE id = 1
+         SET failed_count = ${NEXT_LOGIN_ATTEMPT},
+             last_failed_at = $1,
+             locked_until = CASE WHEN ${NEXT_LOGIN_ATTEMPT} >= $3::int THEN $4::bigint END
+         WHERE id = 1 AND (locked_until IS NULL OR locked_until <= $1)
          RETURNING failed_count`,
-        [nowMs, windowMs],
+        [nowMs, windowMs, maxAttempts, lockedUntilMs],
       );
       const row = result.rows[0] as { failed_count: string | number } | undefined;
-      return row ? Number(row.failed_count) : 0;
-    },
-
-    async lockAdminAccount(untilMs: number): Promise<void> {
-      await ensureSchema();
-      await pool.query('UPDATE admin_account SET locked_until = $1, failed_count = 0 WHERE id = 1', [
-        untilMs,
-      ]);
+      return row ? Number(row.failed_count) : null;
     },
 
     async resetAdminLoginFailures(): Promise<void> {
@@ -567,8 +578,24 @@ export function createPgMemoryStore(pool: PgPoolLike, logger: Logger): MemorySto
 
     async setUserPassword(username: string, passwordHash: string): Promise<boolean> {
       await ensureSchema();
-      const result = await pool.query('UPDATE users SET password_hash = $1 WHERE username = $2', [passwordHash, username]);
-      return (result.rowCount ?? 0) === 1;
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        // Reihenfolge zählt: Erst die Kontozeile sperren, dann löschen — createUserSession wartet auf
+        // diese Sperre (FOR SHARE) und sieht danach den neuen Hash.
+        const result = await client.query(
+          'UPDATE users SET password_hash = $1, failed_count = 0, last_failed_at = NULL, locked_until = NULL WHERE username = $2',
+          [passwordHash, username],
+        );
+        await client.query('DELETE FROM user_sessions WHERE username = $1', [username]);
+        await client.query('COMMIT');
+        return (result.rowCount ?? 0) === 1;
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
     },
 
     async setUserDisabled(username: string, disabled: boolean): Promise<boolean> {
@@ -632,14 +659,14 @@ export function createPgMemoryStore(pool: PgPoolLike, logger: Logger): MemorySto
 
     async setUserAccess(id: string, grants: UserAccessGrants): Promise<boolean> {
       await ensureSchema();
-      // `serverData` weggelassen = unverändert (wie `admin`); explizit auf false gesetzt löscht
-      // zusätzlich die Einwilligung — die Person muss nach einem Widerruf neu zustimmen.
+      // Weggelassen = unverändert; `serverData` explizit auf false gesetzt löscht zusätzlich die
+      // Einwilligung — die Person muss nach einem Widerruf neu zustimmen.
       const result = await pool.query(
-        `UPDATE user_access SET ai = $1, tableau_api = $2,
+        `UPDATE user_access SET ai = COALESCE($1::boolean, ai), tableau_api = COALESCE($2::boolean, tableau_api),
          server_data = COALESCE($3::boolean, server_data),
          server_data_consent_at = CASE WHEN $4 THEN NULL ELSE server_data_consent_at END,
          admin = COALESCE($5::boolean, admin) WHERE id = $6`,
-        [grants.ai, grants.tableauApi, grants.serverData ?? null, grants.serverData === false, grants.admin ?? null, id],
+        [grants.ai ?? null, grants.tableauApi ?? null, grants.serverData ?? null, grants.serverData === false, grants.admin ?? null, id],
       );
       return (result.rowCount ?? 0) === 1;
     },
@@ -656,23 +683,19 @@ export function createPgMemoryStore(pool: PgPoolLike, logger: Logger): MemorySto
       await pool.query('UPDATE user_access SET server_data_consent_at = $1 WHERE id = $2', [at.toISOString(), id]);
     },
 
-    async registerFailedUserLogin(username: string, nowMs: number, windowMs: number): Promise<number> {
+    async reserveUserLoginAttempt(username: string, nowMs: number, windowMs: number, maxAttempts: number, lockedUntilMs: number): Promise<number | null> {
       await ensureSchema();
       const result = await pool.query(
         `UPDATE users
-         SET failed_count = CASE WHEN last_failed_at IS NULL OR $1 - last_failed_at > $2 THEN 1 ELSE failed_count + 1 END,
-             last_failed_at = $1
-         WHERE username = $3
+         SET failed_count = ${NEXT_LOGIN_ATTEMPT},
+             last_failed_at = $1,
+             locked_until = CASE WHEN ${NEXT_LOGIN_ATTEMPT} >= $3::int THEN $4::bigint END
+         WHERE username = $5 AND NOT disabled AND (locked_until IS NULL OR locked_until <= $1)
          RETURNING failed_count`,
-        [nowMs, windowMs, username],
+        [nowMs, windowMs, maxAttempts, lockedUntilMs, username],
       );
       const row = result.rows[0] as { failed_count: string | number } | undefined;
-      return row ? Number(row.failed_count) : 0;
-    },
-
-    async lockUser(username: string, untilMs: number): Promise<void> {
-      await ensureSchema();
-      await pool.query('UPDATE users SET locked_until = $1, failed_count = 0 WHERE username = $2', [untilMs, username]);
+      return row ? Number(row.failed_count) : null;
     },
 
     async resetUserLoginFailures(username: string): Promise<void> {
@@ -680,9 +703,17 @@ export function createPgMemoryStore(pool: PgPoolLike, logger: Logger): MemorySto
       await pool.query('UPDATE users SET failed_count = 0, last_failed_at = NULL, locked_until = NULL WHERE username = $1', [username]);
     },
 
-    async createUserSession(tokenHash: string, username: string, expiresAtMs: number): Promise<void> {
+    async createUserSession(tokenHash: string, username: string, expiresAtMs: number, verifiedPasswordHash?: string): Promise<boolean> {
       await ensureSchema();
-      await pool.query('INSERT INTO user_sessions (token_hash, username, expires_at) VALUES ($1, $2, $3)', [tokenHash, username, expiresAtMs]);
+      // FOR SHARE wartet auf ein laufendes Zurücksetzen des Passworts (siehe setUserPassword).
+      const result = await pool.query(
+        `INSERT INTO user_sessions (token_hash, username, expires_at)
+         SELECT $1::text, username, $3::bigint FROM users
+         WHERE username = $2 AND NOT disabled AND password_hash = COALESCE($4::text, password_hash)
+         FOR SHARE`,
+        [tokenHash, username, expiresAtMs, verifiedPasswordHash ?? null],
+      );
+      return (result.rowCount ?? 0) === 1;
     },
 
     async getUserSession(tokenHash: string, nowMs: number): Promise<string | null> {
@@ -702,20 +733,14 @@ export function createPgMemoryStore(pool: PgPoolLike, logger: Logger): MemorySto
       await pool.query('DELETE FROM user_sessions WHERE username = $1', [username]);
     },
 
-    async getAuthSettings(): Promise<AuthSettings | null> {
+    async getAuthSettings(): Promise<StoredAuthSettings | null> {
       await ensureSchema();
       const result = await pool.query('SELECT settings FROM admin_settings WHERE id = 1');
       const row = result.rows[0] as { settings: string } | undefined;
-      if (!row) return null;
-      try {
-        const parsed = authSettingsSchema.safeParse(JSON.parse(row.settings));
-        return parsed.success ? parsed.data : null;
-      } catch {
-        return null;
-      }
+      return row ? parseStoredSettings(storedAuthSettingsSchema, row.settings) : null;
     },
 
-    async setAuthSettings(settings: AuthSettings | null): Promise<void> {
+    async setAuthSettings(settings: StoredAuthSettings | null): Promise<void> {
       await ensureSchema();
       if (settings === null) {
         await pool.query('DELETE FROM admin_settings WHERE id = 1');
@@ -732,13 +757,7 @@ export function createPgMemoryStore(pool: PgPoolLike, logger: Logger): MemorySto
       await ensureSchema();
       const result = await pool.query('SELECT settings FROM admin_settings WHERE id = 2');
       const row = result.rows[0] as { settings: string } | undefined;
-      if (!row) return null;
-      try {
-        const parsed = llmEndpointSettingsSchema.safeParse(JSON.parse(row.settings));
-        return parsed.success ? parsed.data : null;
-      } catch {
-        return null;
-      }
+      return row ? parseStoredSettings(llmEndpointSettingsSchema, row.settings) : null;
     },
 
     async setLlmEndpointSettings(settings: LlmEndpointSettings | null): Promise<void> {

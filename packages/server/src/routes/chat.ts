@@ -154,6 +154,19 @@ export function createChatRoute(
       const authUser = c.get('authUser');
       const oidcUser = c.get('oidcUser');
       const req = authUser ? { ...parsedReq, userId: authUser } : parsedReq;
+      // Ohne Lizenz mit "memory" wird nichts gelesen und später nichts extrahiert — der Chat läuft
+      // unverändert, nur ohne Personalisierung. Die Änderungsmarke gilt ab hier, vor allen
+      // Modellaufrufen: Löscht die Person (oder der Admin ihr Konto) während der Antwort, schreibt
+      // die Extraktion am Ende nichts mehr. Marke nicht lesbar = keine Extraktion.
+      const memoryLicensed = personalizationStore !== null && req.userId ? await hasEeFeature('memory') : false;
+      let memoryEpoch: number | null = null;
+      if (personalizationStore && req.userId && memoryLicensed) {
+        try {
+          memoryEpoch = await personalizationStore.epoch(req.userId);
+        } catch (err) {
+          logger.warn('memory epoch read failed', { name: err instanceof Error ? err.name : 'unknown' });
+        }
+      }
       // Untersuchungsmodus (W3): steuert nur den zusätzlichen Prompt-Abschnitt
       // unten — das Rundenbudget verwaltet ausschließlich die Extension.
       const requestedMode = req.mode ?? 'ask';
@@ -228,20 +241,19 @@ export function createChatRoute(
         return c.json({ error: 'Ungültiger Request: keine Nutzernachricht im Verlauf' }, 400);
       }
 
-      // Anonyme Nutzungsstatistik: NUR ein aggregierter Zähler pro Modell,
-      // fire-and-forget — nie Inhalte oder eine User-ID (siehe memory/store.ts).
-      if (memoryStore) {
-        memoryStore.recordUsage([{ metric: 'chat_turn', key: model }]).catch(() => undefined);
-      }
-
-      // Dashboard-Nutzung pro Anwender — der Anwender nur als nicht
-      // umkehrbares Pseudonym (usage-pseudonym.ts), ohne User-ID '' (=
-      // unbekannt). Zählt NUR frische Nutzerfragen (letzte Message = user,
-      // kein Retry desselben Turns) und wird erst NACH dem Scope-Guard
-      // aufgerufen — abgelehnte Off-Topic-Fragen sind keine Dashboard-Fragen.
-      const recordDashboardQuestion = (): void => {
-        if (!memoryStore || !req.dashboardKey || req.retry === true) return;
+      // Zählt NUR frische Nutzerfragen (letzte Message = user, kein Retry
+      // desselben Turns) und wird erst NACH dem Scope-Guard aufgerufen —
+      // abgelehnte Off-Topic-Fragen sind keine Dashboard-Fragen.
+      const recordQuestion = (): void => {
+        if (!memoryStore || req.retry === true) return;
         if (req.messages[req.messages.length - 1]?.role !== 'user') return;
+        // Anonyme Nutzungsstatistik: NUR ein aggregierter Zähler pro Modell,
+        // fire-and-forget — nie Inhalte oder eine User-ID (siehe memory/store.ts).
+        memoryStore.recordUsage([{ metric: 'chat_turn', key: model }]).catch(() => undefined);
+        // Dashboard-Nutzung pro Anwender — der Anwender nur als nicht
+        // umkehrbares Pseudonym (usage-pseudonym.ts), ohne User-ID '' (=
+        // unbekannt).
+        if (!req.dashboardKey) return;
         const dashboardKey = req.dashboardKey;
         const userId = req.userId;
         void usageSalt()
@@ -270,6 +282,7 @@ export function createChatRoute(
               question: scopeQuestion,
               signal: abortSignal,
               tableauServerEnabled,
+              serverDataEnabled,
               watchEnabled,
             });
             if (abortSignal.aborted) return;
@@ -302,7 +315,7 @@ export function createChatRoute(
             }
           }
 
-          recordDashboardQuestion();
+          recordQuestion();
 
           // Rückstufung sichtbar machen, ohne sich auf das Modell zu verlassen: der Hinweis im
           // System-Prompt wurde in der Praxis ignoriert. Nur bei einer frischen Nutzerfrage, nicht in
@@ -315,9 +328,6 @@ export function createChatRoute(
           }
 
           let memoryFacts: string[] = [];
-          // Ohne Lizenz mit "memory" wird nichts gelesen und später nichts
-          // extrahiert — der Chat läuft unverändert, nur ohne Personalisierung.
-          const memoryLicensed = personalizationStore !== null && req.userId ? await hasEeFeature('memory') : false;
           // Der Antwortfokus gehört zu den gespeicherten eigenen Abfragen und ist
           // damit ebenfalls lizenzpflichtig — die Prüfung gehört hierher und nicht
           // in die Extension, sonst genügte ein direkter API-Aufruf mit
@@ -443,13 +453,14 @@ export function createChatRoute(
                 }
                 // Fakten-Extraktion nur am Turn-ENDE (nicht nach Tool-Runden),
                 // fire-and-forget mit günstigem Modell.
-                if (personalizationStore && req.userId && memoryLicensed && data.finishReason !== 'tool_calls') {
+                if (personalizationStore && req.userId && memoryEpoch !== null && data.finishReason !== 'tool_calls') {
                   extractFactsInBackground({
                     client,
                     model: config.memoryModel,
                     store: personalizationStore,
                     userId: req.userId,
                     messages: req.messages,
+                    epoch: memoryEpoch,
                     logger,
                   });
                 }
@@ -470,7 +481,7 @@ export function createChatRoute(
                     : data;
                 await stream.writeSSE({ event: 'error', data: JSON.stringify(safe) });
               },
-            });
+            }, abortSignal);
             if (!continueAnswer || abortSignal.aborted) break;
             messages = [
               ...messages,

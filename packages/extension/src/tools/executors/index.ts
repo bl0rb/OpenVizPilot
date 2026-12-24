@@ -13,7 +13,10 @@ import type { Dashboard } from '../../tableau/api';
 import { describeFilter, describeParameter } from '../../tableau/context-snapshot';
 import {
   MAX_AGGREGATE_SOURCE_ROWS,
+  compareDescNullsLast,
+  difference,
   findWorksheet,
+  formatNumber,
   parseTolerantDate,
   readAllSummaryPages,
   readSummaryRows,
@@ -60,11 +63,12 @@ export const executors: ToolExecutors = {
       return `"${ws.name}" liefert aktuell keine Zeilen (möglicherweise filtern die aktiven Filter alles heraus).`;
     }
     const table = rowsToMarkdownTable(result.headers, result.rows, { maxRows });
-    const parts = [table];
-    parts.push(`\nZeige ${result.rows.length} von ${result.totalRowCount} Zeilen.`);
+    // Umfang und Einschränkungen VOR der Tabelle: die Registry kürzt am Textende.
+    const parts = [`Zeige ${result.rows.length} von ${result.totalRowCount} Zeilen.`];
     if (result.missingColumns.length > 0) {
       parts.push(`Nicht gefundene Spalten: ${result.missingColumns.join(', ')}.`);
     }
+    parts.push(`\n${table}`);
     return parts.join('\n');
   },
 
@@ -121,11 +125,11 @@ export const executors: ToolExecutors = {
     }
     for (const t of tables) {
       const { headers, rows } = tableToRows(t, maxRows);
-      parts.push(rowsToMarkdownTable(headers, rows, { maxRows }));
       if (t.data.length > rows.length) {
         const what = highlighted ? 'hervorgehobenen' : 'selektierten';
         parts.push(`_Zeige ${rows.length} von ${t.data.length} ${what} Zeilen._`);
       }
+      parts.push(rowsToMarkdownTable(headers, rows, { maxRows }));
     }
     return parts.join('\n\n');
   },
@@ -240,12 +244,12 @@ export const executors: ToolExecutors = {
       const values = args.measures.map((m, mi) => {
         const acc = group.measures[mi];
         if (m.agg === 'count') return group.rowCount;
-        if (!acc || acc.numericCount === 0) return 0;
+        if (!acc || acc.numericCount === 0) return null;
         switch (m.agg) {
           case 'sum':
             return acc.sum;
           case 'avg':
-            return Math.round((acc.sum / acc.numericCount) * 100) / 100;
+            return acc.sum / acc.numericCount;
           case 'min':
             return acc.min;
           case 'max':
@@ -256,17 +260,17 @@ export const executors: ToolExecutors = {
     });
 
     // Sortierung: erstes Measure absteigend.
-    aggregated.sort((a, b) => (b.values[0] ?? 0) - (a.values[0] ?? 0));
+    aggregated.sort((a, b) => compareDescNullsLast(a.values[0] ?? null, b.values[0] ?? null));
 
     const maxRows = args.maxRows ?? AGGREGATE_DEFAULT_MAX_ROWS;
     const totalGroups = aggregated.length;
     const shown = aggregated.slice(0, maxRows);
 
     const headers = [...args.groupBy, ...args.measures.map((m) => `${m.agg}(${m.column})`)];
-    const rows = shown.map((g) => [...g.key, ...g.values.map((v) => String(v))]);
+    const rows = shown.map((g) => [...g.key, ...g.values.map(formatNumber)]);
 
-    const parts = [rowsToMarkdownTable(headers, rows, { maxRows })];
-    parts.push(`\n${totalGroups} Gruppen aus ${result.rows.length} Zeilen.`);
+    // Umfang und Warnungen VOR der Tabelle: die Registry kürzt am Textende.
+    const parts = [`${totalGroups} Gruppen aus ${result.rows.length} Zeilen.`];
     if (result.truncated) {
       parts.push(
         `Achtung: Es wurden nur die ersten ${MAX_AGGREGATE_SOURCE_ROWS} Quellzeilen berücksichtigt — der Datensatz ist größer, die Aggregation ist ggf. unvollständig.`,
@@ -275,6 +279,7 @@ export const executors: ToolExecutors = {
     if (totalGroups > shown.length) {
       parts.push(`Zeige ${shown.length} von ${totalGroups} Gruppen.`);
     }
+    parts.push(`\n${rowsToMarkdownTable(headers, rows, { maxRows })}`);
     return parts.join('\n');
   },
 
@@ -313,34 +318,51 @@ export const executors: ToolExecutors = {
       acc.numericCount += 1;
     }
 
-    const valueOf = (acc: Acc): number => {
+    const valueOf = (acc: Acc): number | null => {
       if (agg === 'count') return acc.rowCount;
-      if (acc.numericCount === 0) return 0;
-      return agg === 'avg' ? Math.round((acc.sum / acc.numericCount) * 100) / 100 : acc.sum;
+      if (acc.numericCount === 0) return null;
+      return agg === 'avg' ? acc.sum / acc.numericCount : acc.sum;
     };
 
     const rows = [...groups.entries()]
-      .map(([key, acc]) => ({ key, value: valueOf(acc) }))
-      .sort((a, b) => b.value - a.value);
+      .map(([key, acc]) => ({ key, acc, value: valueOf(acc) }))
+      .sort((a, b) => compareDescNullsLast(a.value, b.value));
 
-    const total = rows.reduce((s, r) => s + r.value, 0);
-    const top3Sum = rows.slice(0, 3).reduce((s, r) => s + r.value, 0);
+    // Mittelwerte sind nicht additiv: Bei avg gibt es weder Gesamtwert noch Anteile.
+    const withShares = agg !== 'avg';
+    const total = rows.reduce((s, r) => s + (r.value ?? 0), 0);
+    const top3Sum = rows.slice(0, 3).reduce((s, r) => s + (r.value ?? 0), 0);
     const top3Share = total !== 0 ? (top3Sum / total) * 100 : 0;
     const pct = (v: number): string => (total !== 0 ? `${((v / total) * 100).toFixed(1)} %` : '0.0 %');
+    const tableRow = (label: string, value: number | null): string[] => [
+      label,
+      formatNumber(value),
+      ...(withShares ? [value === null ? '–' : pct(value)] : []),
+    ];
 
     const maxGroups = args.maxGroups ?? BREAKDOWN_DEFAULT_MAX_GROUPS;
     const shown = rows.slice(0, maxGroups);
     const rest = rows.slice(maxGroups);
 
-    const tableRows = shown.map((r) => [r.key, String(r.value), pct(r.value)]);
+    const tableRows = shown.map((r) => tableRow(r.key, r.value));
     if (rest.length > 0) {
-      const restValue = rest.reduce((s, r) => s + r.value, 0);
-      tableRows.push([`Übrige (${rest.length})`, String(restValue), pct(restValue)]);
+      const merged = rest.reduce<Acc>(
+        (m, { acc }) => ({
+          sum: m.sum + acc.sum,
+          numericCount: m.numericCount + acc.numericCount,
+          rowCount: m.rowCount + acc.rowCount,
+        }),
+        { sum: 0, numericCount: 0, rowCount: 0 },
+      );
+      tableRows.push(tableRow(`Übrige (${rest.length})`, valueOf(merged)));
     }
 
-    const parts = [rowsToMarkdownTable([args.dimension, `${agg}(${args.measure})`, 'Anteil %'], tableRows)];
+    const headers = [args.dimension, `${agg}(${args.measure})`, ...(withShares ? ['Anteil %'] : [])];
+    const parts = [rowsToMarkdownTable(headers, tableRows)];
     parts.push(`\n${rows.length} Gruppen aus ${result.rows.length} Zeilen.`);
-    parts.push(`Top-3 erklären ${top3Share.toFixed(1)} % des Gesamtwerts.`);
+    if (withShares && rows.some((r) => r.value !== null)) {
+      parts.push(`Top-3 erklären ${top3Share.toFixed(1)} % des Gesamtwerts.`);
+    }
     if (result.truncated) {
       parts.push(
         `Achtung: Es wurden nur die ersten ${MAX_AGGREGATE_SOURCE_ROWS} Quellzeilen berücksichtigt — der Datensatz ist größer, die Aufschlüsselung ist ggf. unvollständig.`,
@@ -386,16 +408,20 @@ export const executors: ToolExecutors = {
       acc.sum += num;
       acc.numericCount += 1;
     };
-    const valueOf = (acc: Acc): number => {
+    const valueOf = (acc: Acc): number | null => {
       if (agg === 'count') return acc.rowCount;
-      if (acc.numericCount === 0) return 0;
-      return agg === 'avg' ? Math.round((acc.sum / acc.numericCount) * 100) / 100 : acc.sum;
+      if (acc.numericCount === 0) return null;
+      return agg === 'avg' ? acc.sum / acc.numericCount : acc.sum;
     };
 
     const totalA = newAcc();
     const totalB = newAcc();
     const groupsA = new Map<string, Acc>();
     const groupsB = new Map<string, Acc>();
+    const periods = [
+      { from: fromA.getTime(), to: toA.getTime(), total: totalA, groups: groupsA },
+      { from: fromB.getTime(), to: toB.getTime(), total: totalB, groups: groupsB },
+    ];
     let unparseableDates = 0;
 
     for (const row of result.rows) {
@@ -405,23 +431,21 @@ export const executors: ToolExecutors = {
         continue;
       }
       const t = date.getTime();
-      let period: 'A' | 'B' | null = null;
-      if (t >= fromA.getTime() && t < toA.getTime()) period = 'A';
-      else if (t >= fromB.getTime() && t < toB.getTime()) period = 'B';
-      if (!period) continue;
-
       const raw = row[measureIdx]?.value;
-      addTo(period === 'A' ? totalA : totalB, raw);
+      // Perioden dürfen sich überlappen — gemeinsame Zeilen zählen in beiden.
+      for (const { from, to, total, groups } of periods) {
+        if (t < from || t >= to) continue;
+        addTo(total, raw);
 
-      if (groupIdx !== -1) {
-        const key = row[groupIdx]?.formattedValue ?? '';
-        const groups = period === 'A' ? groupsA : groupsB;
-        let acc = groups.get(key);
-        if (!acc) {
-          acc = newAcc();
-          groups.set(key, acc);
+        if (groupIdx !== -1) {
+          const key = row[groupIdx]?.formattedValue ?? '';
+          let acc = groups.get(key);
+          if (!acc) {
+            acc = newAcc();
+            groups.set(key, acc);
+          }
+          addTo(acc, raw);
         }
-        addTo(acc, raw);
       }
     }
 
@@ -431,15 +455,22 @@ export const executors: ToolExecutors = {
 
     const valueA = valueOf(totalA);
     const valueB = valueOf(totalB);
-    const diff = valueB - valueA;
-    const pctText =
-      valueA !== 0 ? `${((diff / Math.abs(valueA)) * 100).toFixed(1)} %` : valueB !== 0 ? 'n/a (Periode A = 0)' : '0.0 %';
+    let diffText: string;
+    if (valueA === null || valueB === null) {
+      const empty = [...(valueA === null ? ['Periode A'] : []), ...(valueB === null ? ['Periode B'] : [])];
+      diffText = `nicht berechenbar — keine Zahlenwerte in ${empty.join(' und ')} (Zeitraum fehlt im Worksheet, ist ausgefiltert oder die Spalte ist nicht numerisch).`;
+    } else {
+      const diff = difference(valueA, valueB);
+      const pctText =
+        valueA !== 0 ? `${((diff / Math.abs(valueA)) * 100).toFixed(1)} %` : valueB !== 0 ? 'n/a (Periode A = 0)' : '0.0 %';
+      diffText = `${formatNumber(diff)} (${pctText})`;
+    }
 
     const label = `${agg}(${args.measure})`;
     const parts = [
-      `**Periode A** (${args.periodA.from} bis ${args.periodA.to}, exklusiv): ${label} = ${valueA}`,
-      `**Periode B** (${args.periodB.from} bis ${args.periodB.to}, exklusiv): ${label} = ${valueB}`,
-      `**Differenz**: ${diff} (${pctText})`,
+      `**Periode A** (${args.periodA.from} bis ${args.periodA.to}, exklusiv): ${label} = ${formatNumber(valueA)}`,
+      `**Periode B** (${args.periodB.from} bis ${args.periodB.to}, exklusiv): ${label} = ${formatNumber(valueB)}`,
+      `**Differenz**: ${diffText}`,
     ];
 
     if (groupIdx !== -1) {
@@ -448,15 +479,19 @@ export const executors: ToolExecutors = {
         .map((key) => {
           const a = valueOf(groupsA.get(key) ?? newAcc());
           const b = valueOf(groupsB.get(key) ?? newAcc());
-          return { key, a, b, d: b - a };
+          const d = a !== null && b !== null ? difference(a, b) : null;
+          // Bei Summen trägt eine neue/weggefallene Gruppe ihren vollen Wert zur
+          // Gesamtdifferenz bei — sie darf nicht hinter der Gruppengrenze verschwinden.
+          const weight = d ?? (agg === 'sum' ? (a ?? b) : null);
+          return { key, a, b, d, rank: weight === null ? null : Math.abs(weight) };
         })
-        .sort((x, y) => Math.abs(y.d) - Math.abs(x.d));
+        .sort((x, y) => compareDescNullsLast(x.rank, y.rank));
       const shown = groupRows.slice(0, COMPARE_PERIODS_MAX_GROUPS);
       parts.push('');
       parts.push(
         rowsToMarkdownTable(
           [args.groupBy!, 'A', 'B', 'Differenz'],
-          shown.map((r) => [r.key, String(r.a), String(r.b), String(r.d)]),
+          shown.map((r) => [r.key, formatNumber(r.a), formatNumber(r.b), r.d === null ? 'n/a' : formatNumber(r.d)]),
         ),
       );
       if (groupRows.length > shown.length) {

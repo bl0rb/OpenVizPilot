@@ -6,6 +6,11 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app';
 import type { AppConfig } from '../src/env';
+import { createLlmEndpointProvider, type LlmEndpointSettings } from '../src/llm/endpoint';
+import { createLogger } from '../src/logger';
+import type { MemoryStore } from '../src/memory/store';
+import { openSqliteDatabase } from '../src/memory/sqlite-store';
+import { encryptSecret } from '../src/secret-box';
 
 /**
  * LLM-Endpunkt in der Admin-UI: Anzeige der wirksamen Konfiguration, Verbindungstest und
@@ -259,5 +264,58 @@ describe('PUT/DELETE /api/admin/llm-endpoint', () => {
     expect((await send(app, 'PUT', '/llm-endpoint', { baseUrl: overrideLlm.url })).status).toBe(400);
     expect((await send(app, 'PUT', '/llm-endpoint', { baseUrl: overrideLlm.url, apiKey: OVERRIDE_KEY })).status).toBe(200);
     expect((await send(app, 'GET', '/upstream-models')).status).toBe(200);
+  });
+});
+
+describe('stored override that no longer matches the schema', () => {
+  it('blocks LLM calls instead of using the env endpoint, and can be reset or replaced in the admin UI', async () => {
+    const config = testConfig();
+    await createApp(config).memoryStore!.close();
+    const corrupt = () => {
+      const db = openSqliteDatabase(config.memoryDbPath!);
+      db.prepare("INSERT OR REPLACE INTO admin_settings (id, settings) VALUES (2, ?)").run(JSON.stringify({ baseUrl: overrideLlm.url, apiKey: 'anderes-format' }));
+      db.close();
+    };
+    corrupt();
+    const { app } = createApp(config);
+    const shown = await send(app, 'GET', '/llm-endpoint');
+    expect(shown.status).toBe(200);
+    const data = await json(shown);
+    expect(data.effective.blockedReason).toMatch(/nicht lesbar/);
+    expect(data).toMatchObject({ stored: { baseUrl: null }, storedUnreadable: true });
+    expect((await send(app, 'GET', '/upstream-models')).status).toBe(502);
+    expect(envLlm.auth).toEqual([]);
+
+    // Ersetzen: nur mit neuem Key — es gibt keinen lesbaren, der übernommen werden könnte.
+    expect((await send(app, 'PUT', '/llm-endpoint', { baseUrl: overrideLlm.url })).status).toBe(400);
+    expect((await send(app, 'PUT', '/llm-endpoint', { baseUrl: overrideLlm.url, apiKey: OVERRIDE_KEY })).status).toBe(200);
+    expect(await json(await send(app, 'GET', '/llm-endpoint'))).toMatchObject({ effective: { source: 'admin', blockedReason: null }, storedUnreadable: false });
+
+    corrupt();
+    const second = createApp(config).app;
+    expect((await send(second, 'DELETE', '/llm-endpoint')).status).toBe(200);
+    expect(await json(await send(second, 'GET', '/llm-endpoint'))).toMatchObject({ effective: { source: 'env', blockedReason: null }, stored: null, storedUnreadable: false });
+  });
+});
+
+describe('createLlmEndpointProvider', () => {
+  it('does not take over a load that was already running when the setting was saved', async () => {
+    const settings = (baseUrl: string): LlmEndpointSettings => ({ baseUrl, apiKey: encryptSecret(OVERRIDE_KEY), updatedAt: '2026-01-01T00:00:00.000Z' });
+    let releaseOld!: (value: LlmEndpointSettings) => void;
+    const reads = [
+      new Promise<LlmEndpointSettings>((resolve) => { releaseOld = resolve; }),
+      Promise.resolve(settings('https://neu.example/v1')),
+    ];
+    let read = 0;
+    const store = { getLlmEndpointSettings: () => reads[Math.min(read++, 1)] } as unknown as MemoryStore;
+    const provider = createLlmEndpointProvider(testConfig(), store, createLogger('error'));
+
+    const waiting = provider.refresh(); // Chat-Anfrage nach Ablauf des Caches
+    const saved = provider.invalidate(); // Admin speichert währenddessen
+    releaseOld(settings('https://alt.example/v1'));
+    await Promise.all([waiting, saved]);
+    expect(provider.current().baseUrl).toBe('https://neu.example/v1');
+    await provider.refresh();
+    expect(provider.current().baseUrl).toBe('https://neu.example/v1');
   });
 });

@@ -140,20 +140,21 @@ const WORKSHEETS: MockWorksheetSpec[] = [
     // Bestelldatum (für compare_periods-Tests): Produkt A/B im Januar/Februar
     // 2024, Produkt C im März 2024 — ergibt bei periodA=[2024-01-01,2024-03-01)
     // vs. periodB=[2024-03-01,2024-04-01) je Region eine unterschiedliche
-    // Differenz (Value-Objekt wie beim echten Reader für date-Spalten).
+    // Differenz. Werte als Strings: Der echte Reader liefert für date/date-time
+    // in `value` keine Date-Objekte (yyyy-mm-dd bzw. yyyy-mm-dd hh:mm:ss, UTC).
     rows: [
-      ['Nord', 'Produkt A', 100, new Date('2024-01-15')],
-      ['Nord', 'Produkt B', 200, new Date('2024-02-15')],
-      ['Nord', 'Produkt C', 300, new Date('2024-03-15')],
-      ['Süd', 'Produkt A', 400, new Date('2024-01-15')],
-      ['Süd', 'Produkt B', 500, new Date('2024-02-15')],
-      ['Süd', 'Produkt C', 600, new Date('2024-03-15')],
-      ['Ost', 'Produkt A', 700, new Date('2024-01-15')],
-      ['Ost', 'Produkt B', 800, new Date('2024-02-15')],
-      ['Ost', 'Produkt C', 900, new Date('2024-03-15')],
-      ['West', 'Produkt A', 1000, new Date('2024-01-15')],
-      ['West', 'Produkt B', 1100, new Date('2024-02-15')],
-      ['West', 'Produkt C', 1200, new Date('2024-03-15')],
+      ['Nord', 'Produkt A', 100, '2024-01-15'],
+      ['Nord', 'Produkt B', 200, '2024-02-15'],
+      ['Nord', 'Produkt C', 300, '2024-03-15'],
+      ['Süd', 'Produkt A', 400, '2024-01-15'],
+      ['Süd', 'Produkt B', 500, '2024-02-15'],
+      ['Süd', 'Produkt C', 600, '2024-03-15'],
+      ['Ost', 'Produkt A', 700, '2024-01-15'],
+      ['Ost', 'Produkt B', 800, '2024-02-15'],
+      ['Ost', 'Produkt C', 900, '2024-03-15'],
+      ['West', 'Produkt A', 1000, '2024-01-15'],
+      ['West', 'Produkt B', 1100, '2024-02-15'],
+      ['West', 'Produkt C', 1200, '2024-03-15'],
     ],
     filters: [],
     datasource: {

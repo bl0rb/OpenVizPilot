@@ -1,6 +1,7 @@
-import type { ParsedSSEEvent } from '@openvizpilot/shared';
-import { describe, expect, it } from 'vitest';
-import { parseSSEStream } from '../src/chat/sse-client';
+import { setLocaleOverride, type ParsedSSEEvent } from '@openvizpilot/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isAuthRequiredError } from '../src/chat/auth-session';
+import { parseSSEStream, streamChat } from '../src/chat/sse-client';
 
 function streamFromChunks(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -81,5 +82,25 @@ describe('parseSSEStream', () => {
   it('parses a trailing block without final separator', async () => {
     const events = await collect(['event: done\ndata: {"finishReason":"stop"}']);
     expect(events).toHaveLength(1);
+  });
+});
+
+describe('streamChat errors', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setLocaleOverride(null);
+  });
+  const run = async () => {
+    for await (const _event of streamChat('', { context: '', messages: [{ role: 'user', content: 'x' }] }, new AbortController().signal)) { /* nur der Fehler zählt */ }
+  };
+
+  it('reports connection problems in English and keeps an expired sign-in recognizable', async () => {
+    setLocaleOverride('en');
+    vi.stubGlobal('fetch', async () => Response.json({ error: 'unauthorized' }, { status: 401 }));
+    const message = await run().catch((err: Error) => err.message);
+    expect(message).toBe('Middleware error (HTTP 401: unauthorized)');
+    expect(isAuthRequiredError(String(message))).toBe(true);
+    vi.stubGlobal('fetch', async () => new Response('<html>', { headers: { 'content-type': 'text/html' } }));
+    await expect(run()).rejects.toThrow('not an event stream (content type: text/html)');
   });
 });

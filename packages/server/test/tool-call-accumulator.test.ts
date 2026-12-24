@@ -41,12 +41,17 @@ describe('ToolCallAccumulator', () => {
     expect(result.toolCalls[0]?.function.arguments).toBe('{"a":1}');
   });
 
-  it('generates a fallback id when none was streamed', () => {
-    const acc = new ToolCallAccumulator();
-    acc.push([{ index: 0, function: { name: 'get_parameters', arguments: '{}' } }]);
-    const result = acc.finish();
-    if (!result.ok) throw new Error(result.error);
-    expect(result.toolCalls[0]?.id).toBe('call_0');
+  it('generates fallback ids that stay unique across rounds when none was streamed', () => {
+    const round = () => {
+      const acc = new ToolCallAccumulator();
+      acc.push([{ index: 0, function: { name: 'get_parameters', arguments: '{}' } }, { index: 1, function: { name: 'get_filters', arguments: '{}' } }]);
+      const result = acc.finish();
+      if (!result.ok) throw new Error(result.error);
+      return result.toolCalls.map((call) => call.id);
+    };
+    const ids = [...round(), ...round()];
+    for (const id of ids) expect(id).toMatch(/^call_.+/);
+    expect(new Set(ids).size).toBe(4);
   });
 
   it('treats empty arguments as {}', () => {

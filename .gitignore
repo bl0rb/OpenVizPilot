@@ -23,3 +23,6 @@ keys/
 
 # Locally generated campaign assets
 output/
+
+# Vertrauliche Register lokaler Code-Audits; der Core-Export filtert über diese Datei.
+/.audit/

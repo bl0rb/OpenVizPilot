@@ -1,4 +1,4 @@
-import type { ChatRequest, ParsedSSEEvent } from '@openvizpilot/shared';
+import { t, type ChatRequest, type ParsedSSEEvent } from '@openvizpilot/shared';
 
 /**
  * POST-fähiger SSE-Client: sendet den ChatRequest und liefert die typisierten
@@ -31,18 +31,16 @@ export async function* streamChat(
     } catch {
       // Body nicht lesbar — Status reicht.
     }
-    throw new Error(`Middleware-Fehler (${detail})`);
+    throw new Error(t('app.chat.middlewareError', undefined, { detail }));
   }
   const contentType = res.headers.get('content-type') ?? '';
   if (!contentType.includes('text/event-stream')) {
     // z. B. Captive Portal, SPA-Fallback-Seite oder falsche Backend-URL:
     // sonst würde eine leere "Antwort" still als vollständig gelten.
-    throw new Error(
-      `Middleware-Antwort ist kein Event-Stream (Content-Type: ${contentType || 'unbekannt'}) — Backend-URL prüfen.`,
-    );
+    throw new Error(t('app.chat.notEventStream', undefined, { contentType: contentType || '–' }));
   }
   if (!res.body) {
-    throw new Error('Middleware-Antwort ohne Body');
+    throw new Error(t('app.chat.emptyResponse'));
   }
 
   yield* parseSSEStream(res.body);

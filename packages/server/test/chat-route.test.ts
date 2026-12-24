@@ -27,14 +27,15 @@ vi.mock('../src/user-access', () => ({
  */
 
 type FixtureResponse =
-  | { kind: 'sse'; chunks: unknown[] }
+  /** end: 'close' = sauberes Verbindungsende ohne [DONE], 'hang' = Strom bleibt offen (Abbruch durch den Client). */
+  | { kind: 'sse'; chunks: unknown[]; end?: 'close' | 'hang' }
   | { kind: 'http-error'; status: number; body: unknown };
 
 let fixtureServer: http.Server;
 let fixtureUrl: string;
 let nextResponse: FixtureResponse = { kind: 'sse', chunks: [] };
 /** Streaming-Antworten der Reihe nach (vor nextResponse) — für mehrere Modellaufrufe in einem Request. */
-let sseQueue: Array<{ kind: 'sse'; chunks: unknown[] }> = [];
+let sseQueue: Array<Extract<FixtureResponse, { kind: 'sse' }>> = [];
 /** Alle empfangenen /chat/completions-Bodies (auch der Extraktions-Call). */
 let receivedBodies: Array<Record<string, unknown>> = [];
 /** JSON-Antwort für non-streaming Calls (Memory-Extraktion). */
@@ -43,6 +44,8 @@ let nextJsonContent = '{"facts": []}';
 let nextScopeContent = 'JA';
 /** true = der nächste Scope-Guard-Call antwortet mit einem HTTP-Fehler. */
 let scopeCallFails = false;
+/** Läuft vor der Antwort auf den nächsten Modellaufruf — für Ereignisse mitten in einem Request. */
+let onModelCall: (() => Promise<void>) | null = null;
 
 function sseChunk(obj: unknown): string {
   return `data: ${JSON.stringify(obj)}\n\n`;
@@ -54,7 +57,8 @@ beforeAll(async () => {
       const fixture = nextResponse;
       let raw = '';
       req.on('data', (c: Buffer) => (raw += c.toString()));
-      req.on('end', () => {
+      req.on('end', async () => {
+        await onModelCall?.();
         const parsed = JSON.parse(raw) as Record<string, unknown>;
         receivedBodies.push(parsed);
         if (fixture.kind === 'http-error') {
@@ -98,7 +102,8 @@ beforeAll(async () => {
         for (const chunk of sse.chunks) {
           res.write(sseChunk(chunk));
         }
-        res.write('data: [DONE]\n\n');
+        if (sse.end === 'hang') return;
+        if (sse.end !== 'close') res.write('data: [DONE]\n\n');
         res.end();
       });
       return;
@@ -312,6 +317,64 @@ describe.skipIf(EE_STUB)('POST /api/chat', () => {
     expect(events.some((e) => e.event === 'done')).toBe(false);
   });
 
+  it('reports a stream that ends without a finish_reason as a retryable error, not as a complete answer', async () => {
+    for (const end of ['close', undefined] as const) {
+      nextResponse = { kind: 'sse', chunks: [chunkDelta('Halber Sa')], end };
+      const { events } = await postChat(validBody);
+      expect(events.map((e) => e.event)).toEqual(['delta', 'error']);
+      expect(events[1]!.data).toMatchObject({ source: 'upstream', retryable: true });
+    }
+  });
+
+  it('keeps unknown finish_reason values and complete tool calls without a finish_reason valid', async () => {
+    nextResponse = { kind: 'sse', chunks: [chunkDelta('Fertig'), { choices: [{ delta: {}, finish_reason: 'eos' }] }] };
+    const unknown = await postChat(validBody);
+    expect(unknown.events.at(-1)).toMatchObject({ event: 'done', data: { finishReason: 'unknown' } });
+
+    nextResponse = {
+      kind: 'sse',
+      chunks: [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'get_filters', arguments: '{}' } }] } }] }],
+      end: 'close',
+    };
+    const toolRound = await postChat(validBody);
+    expect(toolRound.events.map((e) => e.event)).toEqual(['tool_calls', 'done']);
+    expect(toolRound.events[1]!.data).toMatchObject({ finishReason: 'tool_calls' });
+  });
+
+  it.each([
+    ['during the answer text', []],
+    ['during fragmented tool arguments', [
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'get_filters', arguments: '{"work' } }] }, finish_reason: null }] },
+    ]],
+  ])('treats a client abort %s neither as a finished turn nor as an error', async (_label, partial) => {
+    receivedBodies = [];
+    nextResponse = { kind: 'sse', chunks: [chunkDelta('Hal'), ...partial], end: 'hang' };
+    const { app } = await licensedApp({ adminToken: 'geheim', ...testLicenseEnv(['memory']) });
+    const controller = new AbortController();
+    const res = await app.request('/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...validBody, userId: 'user-42' }),
+      signal: controller.signal,
+    });
+    const reader = res.body!.getReader();
+    let text = '';
+    while (!text.includes('"Hal"')) text += new TextDecoder().decode((await reader.read()).value);
+    // Das Tool-Fragment kommt im selben Schreibvorgang des Fixture-Servers an.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    controller.abort();
+    for (let part = await reader.read(); !part.done; part = await reader.read()) text += new TextDecoder().decode(part.value);
+
+    expect(text).not.toContain('event: done');
+    expect(text).not.toContain('event: error');
+    // Fakten-Extraktion und Zähler laufen fire-and-forget — kurz warten, dann darf nichts da sein.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(receivedBodies.filter((body) => body.stream !== true)).toEqual([]);
+    const stats = await app.request('/api/admin/stats?days=1', { headers: { authorization: 'Bearer geheim' } });
+    const { rows } = (await stats.json()) as { rows: Array<{ metric: string }> };
+    expect(rows.map((row) => row.metric)).toEqual(['chat_turn']);
+  });
+
   it('requires the auth token on /api/* when configured', async () => {
     const { app } = createApp(testConfig({ apiAuthToken: 'geheim', authMode: 'token' }));
     const unauthorized = await app.request('/api/chat', {
@@ -420,6 +483,37 @@ describe.skipIf(EE_STUB)('POST /api/chat', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('does not write facts back when they were deleted while the answer was still running', async () => {
+    const dbPath = path.join(licensedDir, 'deleted-while-running.db');
+    const seedDb = openSqliteDatabase(dbPath);
+    const seeded = createSqlitePersonalizationStore(seedDb);
+    await seeded.replaceFacts('user-42', ['Heißt Matze']);
+    const { app } = await activated(createApp(testConfig({ memoryDbPath: dbPath, scopeGuardEnabled: true, ...testLicenseEnv(['memory']) })));
+    const user = { 'content-type': 'application/json', 'x-tableau-user': 'user-42' };
+    const ask = async () => {
+      receivedBodies = [];
+      nextJsonContent = '{"facts": ["Heißt Matze", "Neu"]}';
+      nextScopeContent = 'JA';
+      nextResponse = { kind: 'sse', chunks: [chunkDelta('Hallo'), { choices: [{ delta: {}, finish_reason: 'stop' }] }] };
+      const text = await (await app.request('/api/chat', { method: 'POST', headers: user, body: JSON.stringify({ ...validBody, userId: 'user-42' }) })).text();
+      expect(text).toContain('event: done');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return seeded.listFacts('user-42');
+    };
+    // Der erste Modellaufruf des Requests (Themen-Filter) läuft, während die Person ihre Fakten löscht.
+    let deleted: Promise<number> | null = null;
+    onModelCall = async () => {
+      onModelCall = null;
+      deleted = Promise.resolve(app.request('/api/memory', { method: 'DELETE', headers: user })).then((r) => r.status);
+      await deleted;
+    };
+    expect(await ask()).toEqual([]);
+    expect(await deleted).toBe(200);
+    // Ein danach begonnener Chat merkt sich wieder etwas.
+    expect(await ask()).toEqual(['Heißt Matze', 'Neu']);
+    seedDb.close();
   });
 
   it('memory endpoints 404 when memory is disabled', async () => {

@@ -32,6 +32,7 @@ import { Hono } from 'hono';
 import { createHash } from 'node:crypto';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
+import { routePath } from 'hono/route';
 import { adminPageHtml } from './admin-page';
 import { createAuthStateProvider, type AuthStateProvider } from './auth-state';
 import type { AppConfig } from './env';
@@ -116,15 +117,19 @@ export function createApp(config: AppConfig): {
   /**
    * Watch (W6, ee/): wertet Beobachtungsregeln nach Zeitplan im Namen der jeweiligen
    * Person aus (derselbe Lesepfad wie `tableau.viewData`) und stellt Alerts zu. Läuft
-   * nur mit Datenbank UND Tableau-Integration; `start()` mit `OVP_WATCH_ENABLED`
-   * (Default an) — unabhängig von der Lizenz beim Start, damit eine später in der
-   * Admin-UI aktivierte Lizenz ohne Neustart greift. Die Engine selbst prüft Lizenz/
-   * Freigabe/Einwilligung bei jedem Lauf.
+   * nur mit Datenbank UND Tableau-Integration — unabhängig von der Lizenz beim Start,
+   * damit eine später in der Admin-UI aktivierte Lizenz ohne Neustart greift. Die Engine
+   * selbst prüft Lizenz/Freigabe/Einwilligung bei jedem Lauf. Mit `OVP_WATCH_ENABLED=false`
+   * tickt sie nur für die Löschfristen; den Schalter bekommt sie aus der geprüften
+   * Konfiguration, damit beide ihn nie verschieden auslegen.
    */
   const watchEngine = backend && tableau
-    ? new WatchEngine({ store: backend.watch, tableau, users: memoryStore!, hasFeature: licensedFeature, logger })
+    ? new WatchEngine({
+        store: backend.watch, tableau, users: memoryStore!, hasFeature: licensedFeature, logger,
+        env: { ...process.env, OVP_WATCH_ENABLED: String(config.watchEnabled) },
+      })
     : null;
-  if (watchEngine && config.watchEnabled) watchEngine.start();
+  watchEngine?.start();
 
   /**
    * Lizenz-Heartbeat (ee/): meldet einmal täglich, dass diese Lizenz läuft, und
@@ -169,6 +174,17 @@ export function createApp(config: AppConfig): {
     : null;
 
   const app = new Hono<AuthVariables>();
+
+  // Honos Vorgabe schriebe das ganze Fehlerobjekt (bei pg mit Host und Werten) ins Log. Nur die
+  // Fehlerklasse und das Routenmuster ausgeben — der konkrete Pfad kann Benutzernamen enthalten.
+  app.onError((err, c) => {
+    if ('getResponse' in err) {
+      const response = err.getResponse();
+      return c.newResponse(response.body, response);
+    }
+    logger.error('request failed', { name: err.name, method: c.req.method, route: routePath(c) });
+    return c.json({ error: 'Interner Serverfehler' }, 500);
+  });
 
   app.use(
     '*',
@@ -228,6 +244,9 @@ export function createApp(config: AppConfig): {
   // Präferenzen, Statistik). AUSGENOMMEN: /api/admin/* (eigenes Admin-Regime)
   // und /api/auth/* (Login-Handshake).
   // /api/tableau-mcp prüft sein eigenes Access-Token (Audience der MCP-Ressource, siehe unten).
+  // Endet nur die SSO-Lizenz, bleiben genau GET und DELETE /api/memory (eigene Fakten einsehen und
+  // löschen) mit verifiziertem ID-Token offen — exakter Pfad, damit nichts daneben mitrutscht.
+  const isOwnFacts = (method: string, path: string) => path === '/api/memory' && (method === 'GET' || method === 'DELETE');
   const isExempt = (path: string) => path.startsWith('/api/admin/') || path.startsWith('/api/auth/') || path === TABLEAU_MCP_PATH || path.startsWith(`${TABLEAU_MCP_PATH}/`);
   const tokenExpected = config.apiAuthToken ? `Bearer ${config.apiAuthToken}` : null;
   app.use('/api/*', async (c, next) => {
@@ -237,6 +256,7 @@ export function createApp(config: AppConfig): {
     }
     const state = await authState.get();
     if (state.blockedReason) {
+      if (state.ownFactsOidc && isOwnFacts(c.req.method, c.req.path)) return requireOidcUser(state.ownFactsOidc, authLog)(c, next);
       return c.json({ error: state.blockedReason, code: 'auth_unavailable' }, 503);
     }
     switch (state.mode) {
@@ -251,7 +271,7 @@ export function createApp(config: AppConfig): {
         return;
       case 'local':
         if (!memoryStore) return c.json({ error: 'Passwort-Anmeldung benötigt einen Memory-Store' }, 503);
-        return requireLocalUser(memoryStore)(c, next);
+        return requireLocalUser(memoryStore, logger)(c, next);
       case 'oidc':
         if (!state.oidc) return c.json({ error: 'Single Sign-On nicht verfügbar', code: 'auth_unavailable' }, 503);
         return requireOidcUser(state.oidc, authLog)(c, next);
@@ -277,14 +297,14 @@ export function createApp(config: AppConfig): {
   });
   app.route('/api/auth', createAuthRoutes({ authState, store: memoryStore, logger, tableau }));
   // Relay für den System-Browser-Login aus Tableau Desktop: nur mit Betriebsdatenbank (gemeinsam
-  // über alle Replicas) und nur, solange SSO wirklich aktiv ist — dieselbe Bedingung wie für /api/*.
+  // über alle Replicas) und nur, solange der SSO-Login möglich ist — dieselbe Bedingung wie /api/auth/exchange.
   app.route(
     '/auth/callback',
     createAuthCallbackRoute({
       relay: backend?.authRelay ?? null,
       relayEnabled: async () => {
         const state = await authState.get();
-        return state.mode === 'oidc' && Boolean(state.oidc) && !state.blockedReason;
+        return state.mode === 'oidc' && Boolean(state.oidc ?? state.ownFactsOidc);
       },
       log: authLog,
     }),
@@ -329,7 +349,7 @@ export function createApp(config: AppConfig): {
   app.route('/api/metrics', createMetricsRoute(memoryStore, logger));
   app.route('/api/dashboards', createDashboardsRoute(memoryStore, logger));
   app.route('/api/stats', createStatsRoute(memoryStore, logger));
-  app.route('/api/admin', createAdminRoute(config, memoryStore, logger, client, authState, telemetryStore, backend?.mcp ?? null, tableau, backend?.watch ?? null, refreshLease, llmEndpoint));
+  app.route('/api/admin', createAdminRoute(config, memoryStore, logger, client, authState, telemetryStore, backend?.mcp ?? null, tableau, backend?.watch ?? null, refreshLease, llmEndpoint, personalizationStore));
 
   // Admin-UI: erreichbar mit statischem OVP_ADMIN_TOKEN ODER — für den
   // Passwort-Modus mit Ersteinrichtung — sobald ein Memory-Store existiert

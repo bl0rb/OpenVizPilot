@@ -50,6 +50,7 @@ async function run(input: {
   access?: Record<string, unknown>;
   body?: Record<string, unknown>;
   hasEeFeature?: (feature: string) => Promise<boolean>;
+  signal?: AbortSignal;
 }) {
   const { client, create } = fakeClient(input.rounds);
   const app = new Hono<AuthVariables>();
@@ -62,6 +63,7 @@ async function run(input: {
   const response = await app.request('/chat', {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ messages: [{ role: 'user', content: 'Welche Workbooks gibt es?' }], ...(input.body ?? {}) }),
+    signal: input.signal,
   });
   return { response, text: await response.text(), create, app };
 }
@@ -131,6 +133,34 @@ describe('POST /api/desktop/chat', () => {
     expect(events[1]!.data).toMatchObject({ scope: 'views' });
     expect(String(events[1]!.data.text)).toContain('OpenVizPilot liest');
     expect(viewData).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(EE_STUB)('reports an empty answer as a retryable error when the model ignores tool_choice "none"', async () => {
+    const search = vi.fn(async () => ({ source: 'Tableau Server', retrievedAt: 'now', items: [], truncated: false, scanned: 0, limitations: [] }));
+    const { text, create } = await run({
+      oidc: user,
+      tableau: { availableSites: async () => [SITE], search },
+      rounds: Array.from({ length: 40 }, (_, i) => [toolChunk(`call-${i}`, 'tableau_server_search', '{"query":"Sales"}')]),
+    });
+    const events = parseEvents(text);
+    expect((create.mock.calls.at(-1) as unknown as [{ tool_choice: string }])[0].tool_choice).toBe('none');
+    expect(search).toHaveBeenCalledTimes(create.mock.calls.length - 1);
+    expect(events.slice(-2).map((e) => e.event)).toEqual(['notice', 'error']);
+    expect(events.at(-1)!.data).toMatchObject({ source: 'upstream', retryable: true });
+    expect(events.some((e) => e.event === 'final' || e.event === 'done')).toBe(false);
+  });
+
+  it.skipIf(EE_STUB)('reports a stream that ends without a finish_reason as an error instead of a final answer', async () => {
+    const { text } = await run({ oidc: user, tableau: { availableSites: async () => [SITE] }, rounds: [[textChunk('Halber Sa')]] });
+    expect(parseEvents(text).map((e) => e.event)).toEqual(['delta', 'error']);
+  });
+
+  it.skipIf(EE_STUB)('does not report an error when the client aborts during fragmented tool arguments', async () => {
+    const controller = new AbortController();
+    // Wie das SDK: Nach dem Abbruch endet die Iteration ohne Exception.
+    const abortedRound = { *[Symbol.iterator]() { yield toolChunk('call-1', 'tableau_server_search', '{"que'); controller.abort(); } } as unknown as Chunk[];
+    const { text } = await run({ oidc: user, tableau: { availableSites: async () => [SITE] }, rounds: [abortedRound], signal: controller.signal });
+    expect(parseEvents(text)).toEqual([]);
   });
 
   it('rejects a system role and an unknown mode', async () => {

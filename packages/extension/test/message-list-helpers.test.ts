@@ -32,6 +32,9 @@ describe('toolStepLabel', () => {
     expect(toolStepLabel('list_worksheets')).toBe('Listing worksheets');
     expect(toolStepLabel('get_filters')).toBe('Reading active filters');
     expect(toolStepLabel('tableau_view_data')).toBe('View data read server-side');
+    expect(toolStepLabel('tableau_datasource_search')).toBe('Searching data sources');
+    expect(toolStepLabel('tableau_datasource_fields')).toBe('Reading data source fields');
+    expect(toolStepLabel('tableau_datasource_query')).toBe('Querying the data source');
   });
 
   it('falls back to the raw name for unknown tools', () => {

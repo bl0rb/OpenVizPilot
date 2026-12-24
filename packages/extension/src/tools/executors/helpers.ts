@@ -179,12 +179,16 @@ export function resolveColumnIndices(worksheetName: string, columns: Column[], w
   return indices;
 }
 
+const ZONELESS_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/;
+
 /**
  * Datumsparsing für compare_periods (Untersuchungsmodus, W3): tolerant
- * gegenüber Date-Objekten (wie sie der reale Tableau-Reader für date/
- * date-time-Spalten liefert), ISO-Strings und "YYYY-MM-DD". Zeitzonen werden
- * nicht umgerechnet — es zählt, was Date.parse daraus macht. null bei einem
- * nicht interpretierbaren Wert.
+ * gegenüber ISO-Strings, "YYYY-MM-DD" und Date-Objekten. Der reale
+ * Tableau-Reader liefert in `value` Strings: "yyyy-mm-dd" für date,
+ * "yyyy-mm-dd hh:mm:ss" (als UTC gemeint) für date-time. JavaScript liest
+ * Datum-Uhrzeit ohne Zeitzone als Ortszeit, ein reines Datum aber als UTC —
+ * darum gilt hier beides einheitlich als UTC, für Werte und Periodengrenzen.
+ * null bei einem nicht interpretierbaren Wert.
  */
 export function parseTolerantDate(input: unknown): Date | null {
   if (input instanceof Date) {
@@ -195,8 +199,31 @@ export function parseTolerantDate(input: unknown): Date | null {
     return Number.isNaN(d.getTime()) ? null : d;
   }
   if (typeof input === 'string' && input.trim() !== '') {
-    const d = new Date(input.trim());
+    const d = new Date(input.trim().replace(ZONELESS_DATE_TIME, '$1T$2Z'));
     return Number.isNaN(d.getTime()) ? null : d;
   }
   return null;
+}
+
+/**
+ * Zahl für die Ausgabe: Gerechnet wird ungerundet, gekürzt erst hier. Kleine
+ * Werte (Quoten als Brüche) behalten signifikante Stellen, große Summen ihre
+ * Nachkommastellen; Gleitkomma-Artefakte wie 0.30000000000000004 fallen weg.
+ * null = Gruppe/Periode ohne einen einzigen Zahlenwert (nicht dasselbe wie 0).
+ */
+export function formatNumber(value: number | null): string {
+  if (value === null) return 'keine Zahlenwerte';
+  return String(Number(Math.abs(value) >= 1 ? value.toFixed(6) : value.toPrecision(10)));
+}
+
+/** Absteigend; Gruppen ohne Zahlenwert ans Ende. */
+export function compareDescNullsLast(a: number | null, b: number | null): number {
+  if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
+  return b - a;
+}
+
+/** Differenz b - a; reines Gleitkomma-Rauschen (0.1 + 0.2 gegen 0.3) zählt als 0. */
+export function difference(a: number, b: number): number {
+  const d = b - a;
+  return Math.abs(d) <= 1e-12 * Math.max(Math.abs(a), Math.abs(b)) ? 0 : d;
 }

@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "concurrently": "^10.1.0",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
   "engines": {
@@ -31,7 +31,8 @@
     "esbuild": "^0.28.1",
     "hono": "^5.0.1",
     "css-select": {
-      "css-what": "^8.1.0"
+      "css-what": "^8.1.0",
+      "domutils": "^4.1.2"
     }
   }
 }

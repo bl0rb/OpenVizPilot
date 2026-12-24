@@ -9,7 +9,8 @@ COPY packages/extension/package.json packages/extension/
 COPY ee/package.json ee/
 RUN npm ci
 COPY . .
-RUN npm run build
+# Source-Maps enthalten den Originalquelltext; die der Extension wären ohne Anmeldung abrufbar.
+RUN npm run build && find packages/*/dist -name '*.map' -delete
 
 FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
 # Release-Version aus dem Publish-Workflow (Git-Tag); Helm und Compose setzen sie zusätzlich per Env.

@@ -1,4 +1,4 @@
-import type { ToolCall } from '@openvizpilot/shared';
+import { setLocaleOverride, type ToolCall } from '@openvizpilot/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createMockTableau } from '../src/mock/tableau-mock';
 import { executeDashboardAction } from '../src/tableau/actions';
@@ -18,10 +18,13 @@ function call(name: string, args: unknown = {}): ToolCall {
   return { id: 'call_test', type: 'function', function: { name, arguments: JSON.stringify(args) } };
 }
 
+afterEach(() => setLocaleOverride(null));
+
 let dashboard: Dashboard;
 let state: ReturnType<typeof createMockTableau>['state'];
 
 beforeEach(() => {
+  setLocaleOverride('de');
   const mock = createMockTableau();
   state = mock.state;
   const db = mock.api.extensions.dashboardContent?.dashboard;
@@ -175,6 +178,9 @@ describe('Kontext-Ereignisse', () => {
     expect(describeContextChange({ kind: 'parameter', name: 'Mindestumsatz' })).toBe('Parameter „Mindestumsatz" geändert');
     expect(describeContextChange({ kind: 'layout' })).toBe('Dashboard-Layout geändert');
     expect(describeContextChange({ kind: 'data' })).toBe('Dashboard geändert');
+    setLocaleOverride('en');
+    expect(describeContextChange({ kind: 'filter', name: 'Region' })).toBe('Filter “Region” changed');
+    expect(describeContextChange({ kind: 'data', name: 'Sales' })).toBe('Data in “Sales” changed');
   });
 });
 

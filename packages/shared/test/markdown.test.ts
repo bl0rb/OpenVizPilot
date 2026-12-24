@@ -65,4 +65,15 @@ describe('truncateText', () => {
     expect(out).toContain('x'.repeat(10));
     expect(out).toContain('90 Zeichen entfernt');
   });
+
+  it('cuts at the last line break and names the missing lines', () => {
+    const out = truncateText('| a | 100 |\n| b | 200 |\n| c | 300 |', 30);
+    expect(out).toBe('| a | 100 |\n| b | 200 |\n\n_[Ausgabe gekürzt: 12 Zeichen entfernt, 1 Zeile(n) am Ende fehlen]_');
+    // Grenze genau auf dem Zeilenumbruch: Die Zeile davor bleibt vollständig.
+    expect(truncateText('| a | 100 |\n| b | 200 |\n| c | 300 |', 23)).toContain('| b | 200 |\n\n_[');
+  });
+
+  it('cuts an overlong line hard instead of dropping most of the text', () => {
+    expect(truncateText(`kopf\n${'x'.repeat(200)}`, 100)).toContain('x'.repeat(95));
+  });
 });

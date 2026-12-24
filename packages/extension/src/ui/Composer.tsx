@@ -18,10 +18,13 @@ export function Composer(props: {
   onModeChange: (mode: ChatMode) => void;
   /** Nur mit Lizenz + Freigabe (features.serverData) zeigt der Composer den Umfangs-Schalter (W7 Punkt 6). */
   serverDataAvailable?: boolean;
+  /** Hält den Entwurf, solange die Statusansicht den Chat vorübergehend ersetzt. */
+  draftRef: { current: string };
   onSend: (text: string) => void;
   onStop: () => void;
 }) {
-  const [text, setText] = useState('');
+  const [text, setText] = useState(props.draftRef.current);
+  props.draftRef.current = text;
   const [menuIndex, setMenuIndex] = useState(0);
   const [menuDismissed, setMenuDismissed] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);

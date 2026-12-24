@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   MAX_TOOL_ARG_CHARS,
   MAX_TOOL_CALLS_PER_TURN,
@@ -102,7 +103,8 @@ export class ToolCallAccumulator {
         };
       }
       toolCalls.push({
-        id: entry.id ?? `call_${index}`,
+        // Ersatz-ID über alle Runden eindeutig: der Client ordnet Tool-Schritte im ganzen Verlauf per ID zu.
+        id: entry.id ?? `call_${randomUUID()}`,
         type: 'function',
         function: { name: entry.name, arguments: args },
       });

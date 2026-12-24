@@ -15,6 +15,13 @@ image:
 # GHCR-Paket, das Cluster braucht ein Pull-Secret mit dem Kunden-Lese-Token
 # (siehe docs/enterprise.md, Abschnitt "Bezug des Enterprise-Images").
 imagePullSecrets: []
+# Tokens für MCP-Quellen als Env-Referenz: env muss mit OVP_MCP_ beginnen und darf
+# nicht auf _ORIGIN enden. origin ist Pflicht: Das Token wird nur an diesen
+# HTTPS-Origin gesendet (Schema, Host, Port, ohne Pfad); gesetzt als <env>_ORIGIN.
+#   - env: OVP_MCP_KNOWLEDGE_TOKEN
+#     secretName: mcp-knowledge
+#     key: token
+#     origin: https://mcp.example.com
 mcp:
   secretRefs: []
 # Tableau-Connected-App-Secrets als Env-Referenz je Site (Alternative zum im
@@ -86,8 +93,11 @@ app:
   scopeGuard: true
   # Günstiges Modell für die Klassifikation (leer = memory.model bzw. defaultModel).
   scopeModel: ""
-  # Öffentlicher Origin der Middleware (für die OIDC-Redirect-URI); leer = aus dem Request.
+  # Öffentlicher Origin der Middleware (für die OIDC-Redirect-URI). Pflicht für SSO, hier oder
+  # in der Admin-UI — wird nie aus dem Request abgeleitet; ohne ihn bleibt /api/* gesperrt.
   publicUrl: ""
+  # Kommaseparierte CORS-Origins (OVP_ALLOWED_ORIGINS) — nur bei getrenntem Hosting der Extension.
+  allowedOrigins: ""
   # Absoluter Chromium-Pfad im Enterprise-Image mit WORKBOOK_BROWSER=true.
   workbookChromium: ""
   # Umgebung dieser Installation für die Lizenzaktivierung (OVP_ENVIRONMENT):
@@ -97,6 +107,7 @@ app:
 
   # Shared-Token für /api/* (Extension trägt ihn in den Einstellungen ein).
   # Leer = offen; dann MUSS der Zugriff über NetworkPolicy/Ingress beschränkt werden.
+  # Der Token ersetzt keine Anmeldung: Der Chat braucht local oder oidc samt Freigabe je Person.
   authTokenSecret:
     existingSecret: ""
     key: OVP_API_AUTH_TOKEN
@@ -112,9 +123,10 @@ app:
   # ... oder als Klartext (nur Dev/CI; siehe authToken oben).
   adminToken: ""
   # Schlüssel (>= 32 Zeichen, z. B. `openssl rand -hex 32`), mit dem im Admin-UI
-  # eingetragene Tableau-Connected-App-Secrets und ein überschriebener API-Key
-  # des LLM-Endpunkts verschlüsselt in der DB liegen (AES-256-GCM). Ohne ihn
-  # bleibt nur die Env-Referenz (tableau.secretRefs bzw. llm.apiKeySecret).
+  # eingetragene Tableau-Connected-App-Secrets, das OIDC-Client-Secret und ein
+  # überschriebener API-Key des LLM-Endpunkts verschlüsselt in der DB liegen
+  # (AES-256-GCM). Ohne ihn bleibt nur der Weg über die Env (tableau.secretRefs,
+  # oidc.clientSecretSecret bzw. llm.apiKeySecret).
   secretKeySecret:
     existingSecret: ""
     key: OVP_SECRET_KEY

@@ -1,4 +1,6 @@
+import { EE_STUB, WatchEngine } from '@openvizpilot/ee/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../src/app';
 import { LEGACY_ENV_NAMES, loadEnv } from '../src/env';
 
 function baseEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -142,6 +144,21 @@ describe('Watch (W6): SMTP env and enable switch', () => {
 
   it('rejects an OVP_SMTP_URL that is not a valid URL', () => {
     expect(() => loadEnv(baseEnv({ OVP_SMTP_URL: 'not-a-url' }))).toThrow(/OVP_SMTP_URL/);
+  });
+
+  it.skipIf(EE_STUB)('runs the watch engine in every setting and hands it the validated switch', () => {
+    // Der Prozess selbst trägt den Schalter hier nicht — es zählt die geladene Konfiguration.
+    vi.stubEnv('OVP_WATCH_ENABLED', undefined);
+    const start = vi.spyOn(WatchEngine.prototype, 'start');
+    for (const [value, enabled] of [['false', false], ['true', true], ['', true]] as const) {
+      start.mockClear();
+      const { stopHeartbeat } = createApp({ ...loadEnv(baseEnv({ OVP_WATCH_ENABLED: value, OVP_DATABASE_PATH: ':memory:', OVP_LOG_LEVEL: 'error' })), telemetryEndpoint: '' });
+      stopHeartbeat();
+      // Auch abgeschaltet: Die Engine räumt dann nur auf (Löschfristen), wertet aber nichts aus.
+      expect(start, value).toHaveBeenCalledTimes(1);
+      expect((start.mock.contexts[0] as unknown as { enabledByEnv: boolean }).enabledByEnv, value).toBe(enabled);
+    }
+    vi.unstubAllEnvs();
   });
 
   it('treats OVP_WATCH_ENABLED=false as disabled and an empty value as unset (default on)', () => {

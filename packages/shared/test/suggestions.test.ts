@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setLocaleOverride } from '../src/i18n';
 import { describeAction, extractSuggestions } from '../src/suggestions';
 
 const block = (json: string) => `Antworttext hier.\n<suggestions>${json}</suggestions>`;
@@ -80,7 +81,16 @@ describe('extractSuggestions', () => {
 });
 
 describe('describeAction', () => {
+  afterEach(() => setLocaleOverride(null));
+
+  it('describes the action in the language of the person who clicks it', () => {
+    setLocaleOverride('en');
+    expect(describeAction({ type: 'clear_filter', worksheet: 'Sales', field: 'Region', label: 'x' })).toBe('Reset filter “Region” · worksheet “Sales”');
+    expect(describeAction({ type: 'set_zone_visibility', zone: 'Details', visible: false, label: 'x' })).toBe('Hide area “Details”');
+  });
+
   it('always exposes the technical Klartext of an action', () => {
+    setLocaleOverride('de');
     expect(
       describeAction({
         type: 'apply_filter',

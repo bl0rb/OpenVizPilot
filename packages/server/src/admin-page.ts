@@ -150,7 +150,7 @@ export const adminPageHtml = `<!doctype html>
   button:hover:not(:disabled) { border-color: var(--accent); }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.primary:hover:not(:disabled) { background: var(--accent-hover); opacity: 1; }
-  :is(button, input, select, textarea, a, summary):focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  :is(button, input, select, textarea, a, summary, .help-term):focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
   /* Der Seitentitel wird beim Bereichswechsel nur für Screenreader fokussiert — kein Rahmen. */
   #view-title:focus { outline: none; }
   /* Kontrollkästchen, Schalter und Auswahllisten im Stil der Oberfläche statt der Browser-Standards. */
@@ -213,6 +213,7 @@ export const adminPageHtml = `<!doctype html>
   .help-left .help-tip { left: auto; right: 0; }
   /* Dialoge fokussieren beim Öffnen das erste Feld — dort Tooltip nur beim Überfahren, sonst verdeckt er den Titel. */
   dialog .has-help:focus-within > .help-tip { display: none; }
+  dialog .has-help[aria-expanded="true"] > .help-tip { display: block; }
   /* Dialog-Labels füllen ihre Spalte; breiter darf der Tooltip nicht werden, sonst schneidet der Dialog (overflow) ihn ab. */
   dialog label.has-help > .help-tip { max-width: min(320px, 100%); }
   /* Über Formularfeldern erscheint der Tooltip oberhalb des Begriffs; in Tabellen
@@ -570,8 +571,8 @@ export const adminPageHtml = `<!doctype html>
         </table>
       </div>
       <div class="row">
-        <button id="add-command">+ Befehl hinzufügen</button>
-        <button class="primary" id="save-commands">Speichern</button>
+        <button id="add-command" disabled>+ Befehl hinzufügen</button>
+        <button class="primary" id="save-commands" disabled>Speichern</button>
         <button class="danger" id="reset-commands">Standard wiederherstellen</button>
       </div>
     </section>
@@ -580,6 +581,7 @@ export const adminPageHtml = `<!doctype html>
       <h2 id="license-heading" class="visually-hidden">Lizenz &amp; Aktivierung</h2>
       <p class="hint">Die Enterprise-Lizenz schaltet Single Sign-On, Tableau Server, MCP-Quellen und Watch frei. Ohne Lizenz laufen alle Core-Funktionen.</p>
       <p id="license-banner" class="banner" role="status"></p>
+      <p id="license-unreadable" class="banner error" role="alert" hidden>Die gespeicherten Anmelde- und Lizenzeinstellungen sind nicht lesbar. Den Lizenzschlüssel erst wieder eintragen, wenn unter <a href="#auth-admin">Anmeldung</a> ein Anmeldemodus gewählt oder der Standard wiederhergestellt ist.</p>
       <ul class="status-list" id="license-tiles">
         <li class="status-row"><span class="status-chip" id="license-status-chip" data-level="off">Lade …</span><span class="status-name">Lizenz</span><span id="license-summary" class="status-detail">Lade …</span></li>
         <li class="kpi"><span class="kpi-value kpi-text" id="sys-version">–</span><span class="kpi-label">Installierte Version</span><span id="update-result" class="status-detail" role="status" aria-live="polite"></span><button type="button" id="update-check">Auf Updates prüfen</button></li>
@@ -588,6 +590,7 @@ export const adminPageHtml = `<!doctype html>
         <li class="kpi"><span class="kpi-value kpi-text" id="sys-database">–</span><span class="kpi-label">Datenbank</span></li>
         <li class="kpi"><span class="kpi-value kpi-text" id="sys-started">–</span><span class="kpi-label">Läuft seit</span></li>
       </ul>
+      <p id="system-banner" class="banner" role="status"></p>
       <p class="hint">Die Update-Prüfung fragt nur auf Klick die öffentlichen Releases ab (ausgehend HTTPS auf api.github.com) und überträgt nichts über diese Installation.</p>
       <div id="license-card" hidden>
         <p id="license-pending" class="banner" role="alert"><strong>Installation noch nicht aktiviert — es laufen nur die Core-Funktionen.</strong> Enterprise-Funktionen schalten sich mit der ersten Aktivierung frei. Online: ausgehend HTTPS auf <code>werkworks.de</code> (Port 443) zulassen und „Jetzt aktualisieren“ klicken — der Heartbeat läuft auch sofort beim Start. Offline: unter „Offline-Aktivierung“ die Anfrage herunterladen, an WerkWorks senden und die Lease einfügen.</p>
@@ -658,10 +661,11 @@ export const adminPageHtml = `<!doctype html>
       <h2 id="auth-heading" class="visually-hidden">Anmeldung</h2>
       <p class="hint">Wie sich Anwender in der Extension anmelden — mit Benutzerkonten (Core) oder per Single Sign-On (Enterprise).</p>
       <p id="auth-banner" class="banner"></p>
+      <p id="auth-unreadable" class="banner error" role="alert" hidden><strong>Die gespeicherten Anmelde- und Lizenzeinstellungen sind nicht lesbar.</strong> Unten steht nicht der gespeicherte Stand. Stammt er aus einer neueren Version, diese Version wieder einspielen. Sonst den Anmeldemodus wählen und speichern — das ersetzt den alten Stand; Lizenz, öffentliche URL und Single Sign-On danach neu eintragen. Oder „Standard wiederherstellen“: dann gelten nur die Env-Variablen.</p>
       <ul class="status-list">
-        <li class="status-row"><span class="status-chip" id="auth-status-chip" data-level="off">Lade …</span><span class="status-name">Anmeldemodus</span><span id="auth-source" class="status-detail"></span><button type="button" id="auth-mode-edit">Ändern</button></li>
-        <li class="status-row"><span class="status-chip" id="auth-url-chip" data-level="off">Lade …</span><span class="status-name">Öffentliche URL</span><span id="auth-url-detail" class="status-detail"></span><button type="button" id="auth-url-edit">Ändern</button></li>
-        <li class="status-row"><span class="status-chip" id="oidc-status-chip" data-level="off">Lade …</span><span class="status-name">Single Sign-On (OIDC)</span><span id="oidc-detail" class="status-detail"></span><button type="button" id="oidc-edit">Einrichten</button></li>
+        <li class="status-row"><span class="status-chip" id="auth-status-chip" data-level="off">Lade …</span><span class="status-name">Anmeldemodus</span><span id="auth-source" class="status-detail"></span><button type="button" id="auth-mode-edit" disabled>Ändern</button></li>
+        <li class="status-row"><span class="status-chip" id="auth-url-chip" data-level="off">Lade …</span><span class="status-name">Öffentliche URL</span><span id="auth-url-detail" class="status-detail"></span><button type="button" id="auth-url-edit" disabled>Ändern</button></li>
+        <li class="status-row"><span class="status-chip" id="oidc-status-chip" data-level="off">Lade …</span><span class="status-name">Single Sign-On (OIDC)</span><span id="oidc-detail" class="status-detail"></span><button type="button" id="oidc-edit" disabled>Einrichten</button></li>
       </ul>
       <details class="setup-steps" id="auth-env-table" style="margin-top: 1.5rem;">
         <summary>Env-Variablen oder Admin-UI — wann was?</summary>
@@ -671,7 +675,7 @@ export const adminPageHtml = `<!doctype html>
           <tr><td>Anmeldemodus</td><td><code>OVP_AUTH_MODE</code></td><td>Feld „Anmeldemodus"</td></tr>
           <tr><td>Öffentliche URL</td><td><code>OVP_PUBLIC_URL</code></td><td>Feld „Öffentliche URL"</td></tr>
           <tr><td>Provider, Issuer, Client-ID, Scopes</td><td><code>OVP_OIDC_PROVIDER</code>, <code>OVP_OIDC_ISSUER</code>, <code>OVP_OIDC_CLIENT_ID</code>, <code>OVP_OIDC_SCOPES</code></td><td>Dialog „Single Sign-On“</td></tr>
-          <tr><td>Client-Secret</td><td><code>OVP_OIDC_CLIENT_SECRET</code> (empfohlen bei Vault; gilt, solange im Feld keins gespeichert ist)</td><td>Feld „Client-Secret" (Datenbank)</td></tr>
+          <tr><td>Client-Secret</td><td><code>OVP_OIDC_CLIENT_SECRET</code> (empfohlen bei Vault; gilt, solange im Feld keins gespeichert ist)</td><td>Feld „Client-Secret" (Datenbank, verschlüsselt mit <code>OVP_SECRET_KEY</code>)</td></tr>
           <tr><td>Lizenz</td><td><code>OVP_LICENSE</code> oder <code>OVP_LICENSE_PATH</code></td><td>„Lizenz &amp; Aktivierung“ → Lizenzschlüssel</td></tr>
           <tr><td>Umgebung</td><td><code>OVP_ENVIRONMENT</code> (nur per Env)</td><td>—</td></tr>
           <tr><td>Shared-Token-Modus</td><td><code>OVP_API_AUTH_TOKEN</code> (nur per Env)</td><td>—</td></tr>
@@ -778,8 +782,8 @@ export const adminPageHtml = `<!doctype html>
         </table>
       </div>
       <div class="row">
-        <button id="add-metric">+ Kennzahl</button>
-        <button class="primary" id="save-metrics">Speichern</button>
+        <button id="add-metric" disabled>+ Kennzahl</button>
+        <button class="primary" id="save-metrics" disabled>Speichern</button>
         <button class="danger" id="reset-metrics">Standard wiederherstellen</button>
       </div>
     </section>
@@ -830,9 +834,9 @@ export const adminPageHtml = `<!doctype html>
         </table>
       </div>
       <div class="row">
-        <button id="add-model">+ Modell hinzufügen</button>
-        <button id="lookup-models">Vom Endpunkt laden</button>
-        <button class="primary" id="save-models">Speichern</button>
+        <button id="add-model" disabled>+ Modell hinzufügen</button>
+        <button id="lookup-models" disabled>Vom Endpunkt laden</button>
+        <button class="primary" id="save-models" disabled>Speichern</button>
         <button class="danger" id="reset-models">Standard wiederherstellen</button>
       </div>
       <div id="lookup-results" class="row" style="margin-top: 0.75rem;"></div>
@@ -978,9 +982,10 @@ export const adminPageHtml = `<!doctype html>
           <label class="has-help"><span class="help-term">Client-ID</span><span role="tooltip" id="help-oidc-client-id" class="help-tip">Entra ID: „Anwendungs-ID (Client)" der App-Registrierung · Keycloak: „Client ID" des Clients.</span>
             <input type="text" id="oidc-client-id" autocomplete="off" aria-describedby="help-oidc-client-id" />
           </label>
-          <label class="has-help"><span class="help-term">Client-Secret</span><span role="tooltip" id="help-oidc-client-secret" class="help-tip">Microsoft Entra ID: Pflicht — die Middleware löst den Anmeldecode serverseitig ein (Plattform „Web“). Keycloak und andere: leer lassen bei einem public client mit PKCE, ausfüllen bei „Client authentication: On“. Wird in der Datenbank gespeichert; alternativ <code>OVP_OIDC_CLIENT_SECRET</code> setzen — gilt, solange hier keins gespeichert ist.</span>
-            <input type="password" id="oidc-client-secret" autocomplete="new-password" placeholder="unverändert lassen" aria-describedby="help-oidc-client-secret" />
+          <label class="has-help"><span class="help-term">Client-Secret</span><span role="tooltip" id="help-oidc-client-secret" class="help-tip">Microsoft Entra ID: Pflicht — die Middleware löst den Anmeldecode serverseitig ein (Plattform „Web“). Keycloak und andere: leer lassen bei einem public client mit PKCE, ausfüllen bei „Client authentication: On“. Wird verschlüsselt in der Datenbank gespeichert (braucht <code>OVP_SECRET_KEY</code>); alternativ <code>OVP_OIDC_CLIENT_SECRET</code> setzen — gilt, solange hier keins gespeichert ist.</span>
+            <input type="password" id="oidc-client-secret" autocomplete="new-password" placeholder="unverändert lassen" aria-describedby="help-oidc-client-secret oidc-client-secret-state" />
           </label>
+          <p id="oidc-client-secret-state" class="hint error" style="grid-column: 1 / -1; margin: 0;" hidden></p>
           <p id="oidc-entra-secret-hint" class="hint error" style="grid-column: 1 / -1; margin: 0;" hidden>Entra ID braucht ein Client-Secret — ohne lehnt Entra die Anmeldung ab (AADSTS7000218).</p>
           <label class="has-help help-left"><span class="help-term">Scopes</span><span role="tooltip" id="help-oidc-scopes" class="help-tip"><code>openid profile email</code> reicht: „email" liefert die Adresse für Tableau Cloud bzw. den Username-Claim, „profile" den Anzeigenamen unter „Benutzer &amp; Zugriff".</span>
             <input type="text" id="oidc-scopes" value="openid profile email" autocomplete="off" aria-describedby="help-oidc-scopes" />
@@ -1152,6 +1157,18 @@ export const adminPageHtml = `<!doctype html>
   });
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape') helpCloseAll();
+    if ((event.key === 'Enter' || event.key === ' ') && event.target.matches && event.target.matches('.help-term[role="button"]')) {
+      event.preventDefault();
+      event.target.click();
+    }
+  });
+  // Tabellenköpfe und Legenden haben kein eigenes Eingabefeld, das den Fokus bekäme — dort wird
+  // der Begriff selbst zum Auslöser. In Labels erklärt der Tooltip das Feld (aria-describedby).
+  document.querySelectorAll('.has-help > .help-term').forEach(function (term) {
+    if (term.parentElement.tagName === 'LABEL') return;
+    term.setAttribute('tabindex', '0');
+    term.setAttribute('role', 'button');
+    term.setAttribute('aria-describedby', term.parentElement.querySelector('.help-tip').id);
   });
 
   function getToken() {
@@ -1177,6 +1194,27 @@ export const adminPageHtml = `<!doctype html>
     el.className = 'banner' + (text ? ' ' + kind : '');
     el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
     el.setAttribute('aria-live', kind === 'error' ? 'assertive' : 'polite');
+    delete el.dataset.loadError;
+  }
+
+  /** Ladefehler anzeigen; ohne Text einen früheren Ladefehler entfernen — andere Meldungen („Gespeichert.“) bleiben stehen. */
+  function showLoadError(el, text) {
+    if (!text && !el.dataset.loadError) return;
+    showBanner(el, text, 'error');
+    if (text) el.dataset.loadError = '1';
+  }
+
+  /** catch-Zweig für Netzwerkfehler und nicht lesbare Antworten (z. B. HTML vom Proxy); nach 401 steht schon das Gate. */
+  function reportFailure(banner, text) {
+    return function (error) {
+      if (error && error.message === 'unauthorized') return;
+      showBanner(banner, text, 'error');
+    };
+  }
+
+  /** Bearbeiten erst freigeben, wenn der gespeicherte Bestand geladen ist — Speichern ersetzt ihn vollständig. */
+  function enableButtons(ids) {
+    ids.forEach(function (id) { document.getElementById(id).disabled = false; });
   }
 
   /** Meldungsfeld eines Formular-Dialogs: <dialog id="x-dialog"> → <p id="x-banner">. */
@@ -1193,8 +1231,13 @@ export const adminPageHtml = `<!doctype html>
     button.addEventListener('click', function () { button.closest('dialog').close(); });
   });
 
+  /** Ein modaler Dialog verdeckt Gate und Zielbereich und macht sie unbedienbar. */
+  function closeOpenDialogs() {
+    document.querySelectorAll('dialog[open]').forEach(function (dialog) { dialog.close(); });
+  }
+
   function showGate(message) {
-    if (passwordDialog && passwordDialog.open) passwordDialog.close();
+    closeOpenDialogs();
     app.style.display = 'none';
     gate.style.display = 'block';
     // Kopfzeile darf nach Abmeldung/Ablauf nicht weiter „Angemeldet als …“ zeigen.
@@ -1271,22 +1314,23 @@ export const adminPageHtml = `<!doctype html>
     loadMe().then(loadAll, function (error) { if (error.message !== 'unauthorized') loadAll(); });
   }
 
+  // Die Enterprise-Loader fehlen im Core-Build (ee-stub), daher typeof.
   function loadAll() {
     loadSystem();
     loadOverviewLlm();
     loadLlmEndpoint();
-    loadMcp();
-    loadTableauServer(false);
+    if (typeof loadMcp === 'function') loadMcp();
+    if (typeof loadTableauServer === 'function') loadTableauServer(false);
     loadAuth();
     loadUsers();
     loadUserAccess();
-    loadCommands();
+    if (!commandsAreDirty()) loadCommands();
     loadPlaybooks();
-    loadMetrics();
-    loadLlmConfig();
-    loadModels();
+    if (!metricsDirty) loadMetrics();
+    if (!llmFormIsDirty()) loadLlmConfig();
+    if (!modelsAreDirty()) loadModels();
     loadStats();
-    loadWatch();
+    if (typeof loadWatch === 'function') loadWatch();
   }
 
   function selectAdminView(focus) {
@@ -1311,6 +1355,7 @@ export const adminPageHtml = `<!doctype html>
     }
   }
   window.addEventListener('hashchange', function () {
+    closeOpenDialogs();
     selectAdminView(true);
     if (app.style.display !== 'none') refreshView(document.getElementById('admin-navigation').value);
   });
@@ -1318,19 +1363,22 @@ export const adminPageHtml = `<!doctype html>
   /**
    * Beim Wechsel in einen Bereich dessen Daten neu laden — wie beim Aufruf einer eigenen Seite,
    * deshalb gibt es keine Aktualisieren-Buttons. Bereiche mit ungespeicherten Änderungen bleiben
-   * unangetastet. Die Enterprise-Loader fehlen im Core-Build (ee-stub), daher typeof.
+   * unangetastet (loadWatch behält sie selbst). Die Enterprise-Loader fehlen im Core-Build
+   * (ee-stub), daher typeof.
    */
   function refreshView(id) {
     var tableau = function () { if (typeof loadTableauServer === 'function' && !tableauServerDirty) loadTableauServer(false); };
+    var models = function () { if (!modelsAreDirty()) loadModels(); };
     var loaders = {
-      'overview-admin': function () { loadOverviewLlm(); loadLlmEndpoint(); loadAuth(); loadUserAccess(); loadModels(); tableau(); },
+      'overview-admin': function () { loadOverviewLlm(); loadLlmEndpoint(); loadAuth(); loadUserAccess(); models(); tableau(); },
       'license-admin': function () { loadAuth(); loadSystem(); },
       'auth-admin': loadAuth,
-      'tableau-server-admin': tableau,
-      'models-admin': function () { loadLlmConfig(); loadModels(); },
+      // Nach einem Speicherkonflikt muss der aktuelle Stand erreichbar sein; loadTableauServer fragt vor dem Verwerfen nach.
+      'tableau-server-admin': function () { if (typeof loadTableauServer === 'function' && tableauServerConflict) loadTableauServer(false); else tableau(); },
+      'models-admin': function () { if (!llmFormIsDirty()) loadLlmConfig(); models(); },
       'users-admin': function () { loadUsers(); loadUserAccess(); },
       'mcp-admin': function () { if (typeof loadMcp === 'function' && !mcpDirty) loadMcp(); },
-      'commands-admin': loadCommands,
+      'commands-admin': function () { if (!commandsAreDirty()) loadCommands(); },
       'playbooks-admin': function () { if (!playbookIsDirty()) loadPlaybooks(); },
       'metrics-admin': function () { if (!metricsDirty) loadMetrics(); },
       'usage-admin': loadStats,
@@ -1368,16 +1416,22 @@ export const adminPageHtml = `<!doctype html>
 
   /** Version, Edition, Umgebung — ohne Anfrage nach außen. */
   function loadSystem() {
+    var systemBanner = document.getElementById('system-banner');
     return adminFetch('/system')
-      .then(function (res) { return res.json(); })
+      .then(function (res) { if (!res.ok) throw new Error('load'); return res.json(); })
       .then(function (s) {
+        showLoadError(systemBanner, '');
         document.getElementById('sys-version').textContent = s.version || 'unbekannt';
         document.getElementById('sys-edition').textContent = s.edition === 'enterprise' ? 'Enterprise' : 'Core';
         document.getElementById('sys-environment').textContent = s.environment || '—';
         document.getElementById('sys-database').textContent = s.database === 'postgres' ? 'PostgreSQL' : s.database === 'sqlite' ? 'SQLite' : 'keine';
         document.getElementById('sys-started').textContent = s.startedAt ? new Date(s.startedAt).toLocaleString('de-DE') : '—';
       })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(function (error) {
+        if (error && error.message === 'unauthorized') return;
+        ['version', 'edition', 'environment', 'database', 'started'].forEach(function (key) { document.getElementById('sys-' + key).textContent = '–'; });
+        showLoadError(systemBanner, 'Version, Edition und Umgebung konnten nicht geladen werden. Bereich bitte erneut öffnen.');
+      });
   }
 
   /** LLM-Kennzahlen der letzten 7 Tage aus denselben anonymen Tageszählern wie „Nutzung“. */
@@ -1463,6 +1517,11 @@ export const adminPageHtml = `<!doctype html>
   var llmFormKey = document.getElementById('llm-form-key');
   var llmState = null;
 
+  /** Ungespeicherte Eingaben im Formular „LLM-Endpunkt“. */
+  function llmFormIsDirty() {
+    return Boolean(llmFormKey.value) || llmFormUrl.value !== (llmState ? llmState.effective.baseUrl : '');
+  }
+
   function llmText(id, text) { document.getElementById(id).textContent = text; }
 
   function loadLlmConfig() {
@@ -1481,7 +1540,12 @@ export const adminPageHtml = `<!doctype html>
         llmText('llm-default-model', d.defaultModel + (d.modelAllowlist ? ' · Allowlist: ' + d.modelAllowlist.join(', ') : ''));
         llmText('llm-timeout', Math.round(d.timeoutMs / 1000) + ' s, ' + (d.maxRetries === 0 ? 'keine automatische Wiederholung' : d.maxRetries + ' Wiederholungen'));
         llmText('llm-env', d.env.baseUrl + (d.env.apiKeyHint ? ' · Key endet auf ' + d.env.apiKeyHint : ''));
-        if (eff.blockedReason) showBanner(llmBanner, eff.blockedReason, 'error');
+        if (d.storedUnreadable) {
+          showBanner(llmBanner, 'Die gespeicherte Überschreibung ist nicht lesbar. ' + (eff.blockedReason
+            ? 'LLM-Aufrufe sind gesperrt; unten stehen nur die Env-Werte.'
+            : 'Bis zum Neustart gilt noch der zuletzt geladene Stand, danach sind LLM-Aufrufe gesperrt.')
+            + ' Adresse und API-Key neu speichern oder „Auf Env zurücksetzen“.', 'error');
+        } else if (eff.blockedReason) showBanner(llmBanner, eff.blockedReason, 'error');
         else showBanner(llmBanner, '', 'info');
         if (document.activeElement !== llmFormUrl) llmFormUrl.value = eff.baseUrl;
         llmFormKey.value = '';
@@ -1581,7 +1645,7 @@ export const adminPageHtml = `<!doctype html>
           loadLlmEndpoint();
         });
       })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(reportFailure(llmBanner, 'Zurücksetzen fehlgeschlagen.'));
   });
 
   document.getElementById('update-check').addEventListener('click', function () {
@@ -1723,13 +1787,25 @@ export const adminPageHtml = `<!doctype html>
     });
   }
 
+  /** Tabellenstand nach dem letzten Laden bzw. Speichern; null, solange nichts geladen ist. */
+  var commandsBaseline = null;
+  function commandsAreDirty() {
+    return commandsBaseline !== null && JSON.stringify(readCommandsFromTable()) !== commandsBaseline;
+  }
+
   function loadCommands() {
     return adminFetch('/commands')
-      .then(function (res) { return res.json(); })
+      .then(function (res) { if (!res.ok) throw new Error('load'); return res.json(); })
       .then(function (data) {
         renderCommands(data.commands || [], data.source);
+        commandsBaseline = JSON.stringify(readCommandsFromTable());
+        enableButtons(['add-command', 'save-commands']);
+        showLoadError(commandsBanner, '');
       })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(function (error) {
+        if (error && error.message === 'unauthorized') return;
+        showLoadError(commandsBanner, 'Slash-Befehle konnten nicht geladen werden. Bereich bitte erneut öffnen.');
+      });
   }
 
   document.getElementById('add-command').addEventListener('click', function () {
@@ -1756,9 +1832,11 @@ export const adminPageHtml = `<!doctype html>
           return;
         }
         showBanner(commandsBanner, 'Gespeichert.', 'ok');
-        return loadCommands();
+        commandsBaseline = JSON.stringify(commands);
+        // Während des Speicherns weitergetippt: Eingaben behalten statt neu laden.
+        if (!commandsAreDirty()) return loadCommands();
       })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(reportFailure(commandsBanner, 'Speichern fehlgeschlagen.'));
   });
 
   document.getElementById('reset-commands').addEventListener('click', function () {
@@ -1772,7 +1850,7 @@ export const adminPageHtml = `<!doctype html>
         showBanner(commandsBanner, 'Standard wiederhergestellt.', 'ok');
         return loadCommands();
       })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(reportFailure(commandsBanner, 'Wiederherstellen fehlgeschlagen.'));
   });
 
   // ---------- Anmeldung, SSO & Lizenz ----------
@@ -1793,7 +1871,7 @@ export const adminPageHtml = `<!doctype html>
   var authStatusChip = document.getElementById('auth-status-chip');
   var authPublicUrl = document.getElementById('auth-public-url');
   var featureLabels = {};
-  /** Letzte Antwort von /auth-settings — die Lizenz-Karte speichert mit dem dort gespeicherten Modus. */
+  /** Letzte Antwort von /auth-settings — Lizenz-Karte, URL- und SSO-Dialog speichern mit dem dort gespeicherten Modus. */
   var lastAuthData = null;
 
   function updateRedirectPreview() {
@@ -1825,7 +1903,16 @@ export const adminPageHtml = `<!doctype html>
     var stored = Boolean(lastAuthData && lastAuthData.stored && lastAuthData.stored.hasClientSecret);
     var fromEnv = Boolean(lastAuthData && lastAuthData.envDefaults && lastAuthData.envDefaults.hasClientSecret);
     var entra = oidcProvider.value === 'entra';
-    oidcClientSecret.placeholder = stored ? 'gespeichert — leer lassen = unverändert'
+    var unreadable = Boolean(lastAuthData && lastAuthData.stored && lastAuthData.stored.oidc && lastAuthData.stored.oidc.clientSecretUnreadable);
+    var keyMissing = Boolean(lastAuthData && lastAuthData.secretKeyConfigured === false);
+    oidcClientSecret.disabled = keyMissing;
+    var state = document.getElementById('oidc-client-secret-state');
+    state.hidden = !unreadable && !keyMissing;
+    state.textContent = unreadable && keyMissing ? 'Das gespeicherte Client-Secret ist nicht lesbar, weil OVP_SECRET_KEY nicht gesetzt ist — den ursprünglichen Schlüssel wieder setzen.'
+      : unreadable ? 'Das gespeicherte Client-Secret ist nicht lesbar — das Secret erneut eingeben und speichern oder den ursprünglichen OVP_SECRET_KEY wiederherstellen.'
+      : keyMissing ? 'OVP_SECRET_KEY ist nicht gesetzt: Hier lässt sich kein Client-Secret speichern. Alternativ OVP_OIDC_CLIENT_SECRET setzen.' : '';
+    oidcClientSecret.placeholder = unreadable ? (keyMissing ? 'nicht lesbar' : 'nicht lesbar — erneut eingeben')
+      : stored ? 'gespeichert — leer lassen = unverändert'
       : fromEnv ? 'aus OVP_OIDC_CLIENT_SECRET (Env)'
       : entra ? 'Pflicht für Entra ID' : 'leer = public client (PKCE)';
     document.getElementById('oidc-entra-secret-hint').hidden = !entra || stored || fromEnv || Boolean(oidcClientSecret.value);
@@ -1963,9 +2050,16 @@ export const adminPageHtml = `<!doctype html>
 
   function loadInstallations() {
     return adminFetch('/license/installations')
-      .then(function (res) { return res.json(); })
+      .then(function (res) { if (!res.ok) throw new Error('load'); return res.json(); })
       .then(function (data) { renderInstallations(data.installations || []); })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(function (error) {
+        if (error && error.message === 'unauthorized') return;
+        renderInstallations([]);
+        document.getElementById('license-installations-box').hidden = false;
+        var hint = document.getElementById('license-installations-hint');
+        hint.hidden = false;
+        hint.textContent = 'Installationen konnten nicht geladen werden. Bereich bitte erneut öffnen.';
+      });
   }
 
   /** Schaltet die OIDC-Schritte und die sichtbaren Hinweise passend zum gewählten Modus. */
@@ -1986,21 +2080,28 @@ export const adminPageHtml = `<!doctype html>
     var text = modeText + ' · Quelle: ' + (eff.source === 'db' ? 'Admin-UI' : 'Env-Defaults');
     if (eff.blockedReason) text += ' — ' + eff.blockedReason;
     authSource.textContent = text;
-    var authLevel = eff.blockedReason ? 'error' : eff.mode === 'none' ? 'warn' : 'ok';
-    setStatusChip(authStatusChip, authLevel, eff.blockedReason ? 'Blockiert' : eff.mode === 'none' ? 'Offen' : 'Aktiv');
-    overviewSet('auth', authLevel, eff.blockedReason ? 'Blockiert: ' + eff.blockedReason : modeText);
+    var unreadable = Boolean(data.storedUnreadable);
+    document.getElementById('auth-unreadable').hidden = !unreadable;
+    document.getElementById('license-unreadable').hidden = !unreadable;
+    var authLevel = eff.blockedReason || unreadable ? 'error' : eff.mode === 'none' ? 'warn' : 'ok';
+    setStatusChip(authStatusChip, authLevel, eff.blockedReason ? 'Blockiert' : unreadable ? 'Nicht lesbar' : eff.mode === 'none' ? 'Offen' : 'Aktiv');
+    overviewSet('auth', authLevel, eff.blockedReason ? 'Blockiert: ' + eff.blockedReason : unreadable ? 'Gespeicherte Einstellungen nicht lesbar.' : modeText);
     var urlLevel = eff.publicUrl ? 'ok' : eff.mode === 'oidc' ? 'error' : 'off';
     var urlText = eff.publicUrl || 'Nicht gesetzt — nötig für Single Sign-On und Tableau OAuth 2.0 Trust.';
     overviewSet('publicUrl', urlLevel, urlText);
     setStatusChip(document.getElementById('auth-url-chip'), urlLevel, eff.publicUrl ? 'Gesetzt' : 'Nicht gesetzt');
     document.getElementById('auth-url-detail').textContent = urlText;
     var lic = eff.license || { status: 'none' };
-    var licState = licenseLevel(lic);
+    // „Keine Lizenz“ hieße hier Core-Edition — tatsächlich ist unbekannt, ob ein Schlüssel gespeichert ist.
+    var licenseUnknown = unreadable && lic.status === 'none';
+    var licState = licenseUnknown ? { level: 'error', label: 'Nicht lesbar', text: 'Gespeicherte Einstellungen nicht lesbar — Lizenzstatus unbekannt.' } : licenseLevel(lic);
     setStatusChip(licenseStatusChip, licState.level, licState.label);
     overviewSet('license', licState.level, licState.text);
-    licenseSummary.textContent = describeLicenseStatus(lic) + (data.stored && data.stored.hasLicense ? ' (aus Admin-UI)' : data.envDefaults && data.envDefaults.hasLicense ? ' (aus Env)' : '');
+    licenseSummary.textContent = licenseUnknown ? licState.text : describeLicenseStatus(lic) + (data.stored && data.stored.hasLicense ? ' (aus Admin-UI)' : data.envDefaults && data.envDefaults.hasLicense ? ' (aus Env)' : '');
     renderLicenseCard(lic, data);
-    if (eff.mode === 'none' || eff.mode === 'local' || eff.mode === 'oidc') authMode.value = eff.mode;
+    // Shared-Token steht nicht zur Wahl, und bei unlesbarem Stand ist der Modus unbekannt: dann ist
+    // nichts ausgewählt, statt „Offen“ vorzutäuschen.
+    authMode.value = unreadable ? '' : eff.mode === 'none' || eff.mode === 'local' || eff.mode === 'oidc' ? eff.mode : '';
     var oidc = (data.stored && data.stored.oidc) || eff.oidc;
     if (oidc) {
       oidcProvider.value = oidc.provider;
@@ -2010,7 +2111,8 @@ export const adminPageHtml = `<!doctype html>
     }
     var hasSso = lic.status === 'valid' && (lic.features || []).indexOf('sso') !== -1;
     var providerLabels = { entra: 'Microsoft Entra ID', keycloak: 'Keycloak', generic: 'Anderer OIDC-Provider' };
-    setStatusChip(document.getElementById('oidc-status-chip'), !oidc ? 'off' : hasSso ? 'ok' : 'warn', !oidc ? 'Nicht eingerichtet' : hasSso ? 'Eingerichtet' : 'Lizenz fehlt');
+    var secretUnreadable = Boolean(oidc && oidc.clientSecretUnreadable);
+    setStatusChip(document.getElementById('oidc-status-chip'), !oidc ? 'off' : secretUnreadable ? 'error' : hasSso ? 'ok' : 'warn', !oidc ? 'Nicht eingerichtet' : secretUnreadable ? 'Secret nicht lesbar' : hasSso ? 'Eingerichtet' : 'Lizenz fehlt');
     document.getElementById('oidc-detail').textContent = oidc
       ? (providerLabels[oidc.provider] || oidc.provider) + ' · ' + oidc.issuer + (hasSso ? '' : ' — braucht eine Lizenz mit „sso“.')
       : 'Firmenkonto per Entra ID, Keycloak oder anderem OIDC-Provider — braucht eine Lizenz mit „sso“.';
@@ -2021,11 +2123,13 @@ export const adminPageHtml = `<!doctype html>
     updateClientSecretHint();
     licenseToken.value = '';
     renderTelemetry(data.telemetry);
-    authPublicUrl.value = eff.publicUrl || (data.envDefaults && data.envDefaults.publicUrl) || window.location.origin;
+    // Nie mit der Adresse des Browsers vorbelegen — per Port-Forward wäre das http://localhost.
+    authPublicUrl.value = eff.publicUrl || (data.envDefaults && data.envDefaults.publicUrl) || '';
     authPublicUrl.placeholder = data.envDefaults && data.envDefaults.publicUrl ? 'Env: ' + data.envDefaults.publicUrl : 'https://chat.example.com';
     updateRedirectPreview();
     updateOidcSetup();
     updateOidcVisibility();
+    enableButtons(['auth-mode-edit', 'auth-url-edit', 'oidc-edit']);
   }
 
   function renderTelemetry(t) {
@@ -2051,10 +2155,11 @@ export const adminPageHtml = `<!doctype html>
 
   function loadAuth() {
     return adminFetch('/auth-settings')
-      .then(function (res) { return res.json(); })
-      .then(function (data) { renderAuth(data); loadInstallations(); })
+      .then(function (res) { if (!res.ok) throw new Error('load'); return res.json(); })
+      .then(function (data) { renderAuth(data); showLoadError(authBanner, ''); loadInstallations(); })
       .catch(function (error) {
         if (error && error.message === 'unauthorized') return;
+        showLoadError(authBanner, 'Anmelde-Einstellungen konnten nicht geladen werden. Bereich bitte erneut öffnen.');
         overviewSet('license', 'error', 'Lizenzstatus konnte nicht geladen werden.');
         overviewSet('auth', 'error', 'Anmelde-Einstellungen konnten nicht geladen werden.');
       });
@@ -2085,17 +2190,24 @@ export const adminPageHtml = `<!doctype html>
         if (onSaved) onSaved();
         showBanner(banner, okText, 'ok');
       })
-      .catch(function () { showBanner(banner, 'Speichern fehlgeschlagen', 'error'); });
+      .catch(reportFailure(banner, 'Speichern fehlgeschlagen'));
   }
 
   /**
-   * Anmeldung speichern: Modus, öffentliche URL und OIDC — der Lizenzschlüssel bleibt unberührt.
-   * Jeder Dialog speichert den ganzen Stand; die Felder der anderen Dialoge tragen dabei den
-   * gespeicherten Wert, weil jedes Schließen sie aus lastAuthData zurücksetzt.
+   * Anmeldung speichern: nur die Felder des geöffneten Dialogs — was fehlt, lässt der Server
+   * unverändert. Den Modus verlangt er immer; URL- und SSO-Dialog schicken deshalb den
+   * gespeicherten mit (siehe currentAuthMode). Der Lizenzschlüssel bleibt unberührt.
    */
   function saveAuth(dialog) {
-    var body = { mode: authMode.value };
-    if (oidcIssuer.value.trim() || oidcClientId.value.trim()) {
+    var body = { mode: dialog.id === 'auth-mode-dialog' ? authMode.value : currentAuthMode() };
+    if (!body.mode) {
+      showBanner(dialogBanner(dialog), dialog.id === 'auth-mode-dialog'
+        ? 'Bitte einen Anmeldemodus auswählen.'
+        : lastAuthData && lastAuthData.storedUnreadable ? authUnreadableText
+        : 'Die Anmeldung läuft im Shared-Token-Modus aus der Env — bitte auch diese Werte per Env setzen oder zuerst den Anmeldemodus ändern.', 'error');
+      return Promise.resolve();
+    }
+    if (dialog.id === 'oidc-dialog') {
       body.oidc = {
         provider: oidcProvider.value,
         issuer: oidcIssuer.value.trim(),
@@ -2104,7 +2216,7 @@ export const adminPageHtml = `<!doctype html>
       };
       if (oidcClientSecret.value) body.oidc.clientSecret = oidcClientSecret.value;
     }
-    body.publicUrl = authPublicUrl.value.trim();
+    if (dialog.id === 'auth-url-dialog') body.publicUrl = authPublicUrl.value.trim();
     var okText = 'Gespeichert — gilt sofort für alle Anmeldungen.';
     return putAuthSettings(body, dialogBanner(dialog), okText, function () {
       dialog.close();
@@ -2116,18 +2228,25 @@ export const adminPageHtml = `<!doctype html>
    * Der Server speichert Lizenz und Anmeldung in einem Datensatz und verlangt den Modus. Die
    * Lizenz-Karte schickt deshalb den bereits gültigen Modus mit, nie den ungespeicherten Stand
    * des Formulars unter „Anmeldung“. Kommt der Modus aus der Env (Shared-Token), würde jedes
-   * Speichern ihn überschreiben — dann gehört auch die Lizenz in die Env.
+   * Speichern ihn überschreiben — dann gehört auch die Lizenz in die Env. Ist der gespeicherte
+   * Stand unlesbar, zeigt effective nur die Env oder den Cache: Mitschicken würde diesen Modus
+   * unbemerkt festschreiben.
    */
+  var authUnreadableText = 'Die gespeicherten Einstellungen sind nicht lesbar — zuerst unter „Anmeldung“ den Anmeldemodus wählen und speichern oder den Standard wiederherstellen.';
   function currentAuthMode() {
-    if (!lastAuthData) return null;
+    if (!lastAuthData || lastAuthData.storedUnreadable) return null;
     if (lastAuthData.stored && lastAuthData.stored.mode) return lastAuthData.stored.mode;
     var mode = lastAuthData.effective.mode;
     return mode === 'none' || mode === 'local' || mode === 'oidc' ? mode : null;
   }
 
   function saveLicense(license, mode, okText) {
+    if (!lastAuthData) {
+      showBanner(licenseBanner, 'Lizenzstatus noch nicht geladen. Bereich bitte erneut öffnen.', 'error');
+      return Promise.resolve();
+    }
     if (!mode) {
-      showBanner(licenseBanner, 'Die Anmeldung läuft im Shared-Token-Modus aus der Env — bitte auch die Lizenz per Env setzen (OVP_LICENSE).', 'error');
+      showBanner(licenseBanner, lastAuthData.storedUnreadable ? authUnreadableText : 'Die Anmeldung läuft im Shared-Token-Modus aus der Env — bitte auch die Lizenz per Env setzen (OVP_LICENSE).', 'error');
       return Promise.resolve();
     }
     // Neuer Schlüssel = sofortiger Heartbeat auf dem Server; die Installationsliste danach neu holen.
@@ -2141,7 +2260,7 @@ export const adminPageHtml = `<!doctype html>
       event.preventDefault();
       saveAuth(dialog);
     });
-    // Abbrechen verwirft ungespeicherte Eingaben — sonst speichert der nächste Dialog sie mit.
+    // Abbrechen verwirft ungespeicherte Eingaben — sonst stünden sie beim nächsten Öffnen noch im Formular.
     dialog.addEventListener('close', function () { if (lastAuthData) renderAuth(lastAuthData); });
   });
   document.getElementById('save-license').addEventListener('click', function () {
@@ -2199,7 +2318,7 @@ export const adminPageHtml = `<!doctype html>
           URL.revokeObjectURL(href);
         });
       })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(reportFailure(licenseBanner, 'Anfrage fehlgeschlagen'));
   });
   document.getElementById('license-lease-save').addEventListener('click', function () {
     var lease = document.getElementById('license-lease');
@@ -2217,7 +2336,7 @@ export const adminPageHtml = `<!doctype html>
   document.getElementById('reset-auth').addEventListener('click', function () {
     if (!window.confirm('Alle Anmelde- und Lizenzeinstellungen der Admin-UI verwerfen (auch den hier gespeicherten Lizenzschlüssel) und die Env-Defaults verwenden?')) return;
     adminFetch('/auth-settings', { method: 'DELETE' })
-      .then(function (res) { return res.json(); })
+      .then(function (res) { if (!res.ok) throw new Error('reset'); return res.json(); })
       .then(function (data) { renderAuth(data); showBanner(authBanner, 'Standard wiederhergestellt — es gelten die Env-Variablen.', 'ok'); })
       .catch(function () { showBanner(authBanner, 'Wiederherstellen fehlgeschlagen', 'error'); });
   });
@@ -2317,19 +2436,25 @@ export const adminPageHtml = `<!doctype html>
       save.type = 'button';
       setActionIcon(save, 'save', 'Zugriff speichern');
       save.addEventListener('click', function () {
+        // Nur geänderte Freigaben senden: der Rest der Zeile kann inzwischen von anderer Seite entzogen sein.
+        var inputs = { ai: aiInput, tableauApi: tableauInput, serverData: serverDataInput, admin: adminInput };
+        var changes = {};
+        Object.keys(inputs).forEach(function (key) {
+          if (inputs[key].checked !== (u[key] === true)) changes[key] = inputs[key].checked;
+        });
+        if (Object.keys(changes).length === 0) { showBanner(userAccessBanner, 'Keine Änderungen.', 'info'); return; }
         save.disabled = true;
         aiInput.disabled = true;
         tableauInput.disabled = true;
         serverDataInput.disabled = true;
         adminInput.disabled = true;
-        adminFetch('/user-access/' + encodeURIComponent(u.id), jsonRequest('PUT', { ai: aiInput.checked, tableauApi: tableauInput.checked, serverData: serverDataInput.checked, admin: adminInput.checked }))
+        adminFetch('/user-access/' + encodeURIComponent(u.id), jsonRequest('PUT', changes))
           .then(function (res) { return res.json().then(function (data) { return { ok: res.ok, data: data }; }); })
           .then(function (result) {
             if (!result.ok) throw new Error(errorText(result.data, 'Zugriff konnte nicht gespeichert werden.'));
             showBanner(userAccessBanner, 'Zugriff gespeichert.', 'ok');
             status.textContent = aiInput.checked || tableauInput.checked ? 'freigegeben' : 'ausstehend';
-            u.ai = aiInput.checked;
-            u.tableauApi = tableauInput.checked;
+            Object.assign(u, changes);
             overviewAccess(users);
           })
           .catch(function (error) { showBanner(userAccessBanner, error.message || 'Zugriff konnte nicht gespeichert werden.', 'error'); })
@@ -2440,9 +2565,12 @@ export const adminPageHtml = `<!doctype html>
 
   function loadUsers() {
     return adminFetch('/users')
-      .then(function (res) { return res.json(); })
-      .then(function (data) { renderUsers(data.users || []); })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .then(function (res) { if (!res.ok) throw new Error('load'); return res.json(); })
+      .then(function (data) { renderUsers(data.users || []); showLoadError(usersBanner, ''); })
+      .catch(function (error) {
+        if (error && error.message === 'unauthorized') return;
+        showLoadError(usersBanner, 'Benutzerkonten konnten nicht geladen werden. Bereich bitte erneut öffnen.');
+      });
   }
 
   var passwordDialog = document.getElementById('user-password-dialog');
@@ -2558,7 +2686,10 @@ export const adminPageHtml = `<!doctype html>
   }
 
   window.addEventListener('beforeunload', function (event) {
-    if (mcpDirty || tableauServerDirty || playbookIsDirty()) { event.preventDefault(); event.returnValue = ''; }
+    var enterpriseDirty = (typeof loadMcp === 'function' && mcpDirty)
+      || (typeof loadTableauServer === 'function' && tableauServerDirty)
+      || (typeof loadWatch === 'function' && watchIsDirty());
+    if (enterpriseDirty || playbookIsDirty() || commandsAreDirty() || metricsDirty || modelsAreDirty() || llmFormIsDirty()) { event.preventDefault(); event.returnValue = ''; }
   });
 
   function dashboardLabel(key) {
@@ -2751,13 +2882,18 @@ export const adminPageHtml = `<!doctype html>
 
   function loadMetrics() {
     return adminFetch('/metrics')
-      .then(function (res) { return res.json(); })
+      .then(function (res) { if (!res.ok) throw new Error('load'); return res.json(); })
       .then(function (data) {
         metricsState = { metrics: data.metrics || [], source: data.source };
         metricsDirty = false;
         renderMetrics();
+        enableButtons(['add-metric', 'save-metrics']);
+        showLoadError(metricsBanner, '');
       })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(function (error) {
+        if (error && error.message === 'unauthorized') return;
+        showLoadError(metricsBanner, 'Kennzahlen konnten nicht geladen werden. Bereich bitte erneut öffnen.');
+      });
   }
 
   function metricFieldError(fieldId) {
@@ -2883,12 +3019,18 @@ export const adminPageHtml = `<!doctype html>
       interpretation: document.getElementById('metric-interpretation').value.trim(),
       verifiedQuestions: metricDraftQuestions
         .map(function (q) { return { question: (q.question || '').trim(), answerGuidance: (q.answerGuidance || '').trim() }; })
-        .filter(function (q) { return q.question && q.answerGuidance; }),
+        .filter(function (q) { return q.question || q.answerGuidance; }),
     };
     var firstInvalid = validateMetricDraft(draft);
     if (firstInvalid) {
       showBanner(metricDialogBanner, 'Bitte die markierten Felder korrigieren.', 'error');
       firstInvalid.focus();
+      return;
+    }
+    var incomplete = metricDraftQuestions.findIndex(function (q) { return Boolean(q.question.trim()) !== Boolean(q.answerGuidance.trim()); });
+    if (incomplete >= 0) {
+      showBanner(metricDialogBanner, 'Geprüfte Fragen brauchen Frage und Antwortlogik — bitte ergänzen oder die Frage entfernen.', 'error');
+      metricQuestionsRoot.children[incomplete].querySelector(metricDraftQuestions[incomplete].question.trim() ? 'textarea' : 'input').focus();
       return;
     }
     if (!draft.owner) delete draft.owner;
@@ -2910,9 +3052,10 @@ export const adminPageHtml = `<!doctype html>
           return;
         }
         showBanner(metricsBanner, 'Gespeichert.', 'ok');
+        metricsDirty = false;
         return loadMetrics();
       })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(reportFailure(metricsBanner, 'Speichern fehlgeschlagen.'));
   });
 
   document.getElementById('reset-metrics').addEventListener('click', function () {
@@ -2926,7 +3069,7 @@ export const adminPageHtml = `<!doctype html>
         showBanner(metricsBanner, 'Standard wiederhergestellt.', 'ok');
         return loadMetrics();
       })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(reportFailure(metricsBanner, 'Wiederherstellen fehlgeschlagen.'));
   });
 
   // ---------- Modell-Katalog ----------
@@ -2982,12 +3125,24 @@ export const adminPageHtml = `<!doctype html>
     });
   }
 
+  /** Tabellenstand nach dem letzten Laden bzw. Speichern; null, solange nichts geladen ist. */
+  var modelsBaseline = null;
+  function modelsAreDirty() {
+    return modelsBaseline !== null && JSON.stringify(readModelsFromTable()) !== modelsBaseline;
+  }
+
   function loadModels() {
     return adminFetch('/models')
-      .then(function (res) { return res.json(); })
-      .then(function (data) { renderModels(data.models || [], data.source); })
+      .then(function (res) { if (!res.ok) throw new Error('load'); return res.json(); })
+      .then(function (data) {
+        renderModels(data.models || [], data.source);
+        modelsBaseline = JSON.stringify(readModelsFromTable());
+        enableButtons(['add-model', 'lookup-models', 'save-models']);
+        showLoadError(modelsBanner, '');
+      })
       .catch(function (error) {
         if (error && error.message === 'unauthorized') return;
+        showLoadError(modelsBanner, 'Modelle konnten nicht geladen werden. Bereich bitte erneut öffnen.');
         overviewSet('models', 'error', 'Modelle konnten nicht geladen werden.');
       });
   }
@@ -3029,18 +3184,19 @@ export const adminPageHtml = `<!doctype html>
           lookupResults.appendChild(btn);
         });
       })
-      .catch(function () {
+      .catch(function (error) {
         lookupResults.innerHTML = '';
-        /* adminFetch hat bei 401 schon reagiert */
+        reportFailure(modelsBanner, 'Lookup fehlgeschlagen.')(error);
       });
   });
 
   document.getElementById('save-models').addEventListener('click', function () {
     showBanner(modelsBanner, '', 'ok');
+    var submitted = JSON.stringify(readModelsFromTable());
     adminFetch('/models', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(readModelsFromTable()),
+      body: submitted,
     })
       .then(function (res) {
         return res.json().then(function (data) { return { res: res, data: data }; });
@@ -3054,9 +3210,10 @@ export const adminPageHtml = `<!doctype html>
           return;
         }
         showBanner(modelsBanner, 'Gespeichert — die Extension lädt die Liste beim nächsten Start.', 'ok');
-        return loadModels();
+        modelsBaseline = submitted;
+        if (!modelsAreDirty()) return loadModels();
       })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(reportFailure(modelsBanner, 'Speichern fehlgeschlagen.'));
   });
 
   document.getElementById('reset-models').addEventListener('click', function () {
@@ -3070,7 +3227,7 @@ export const adminPageHtml = `<!doctype html>
         showBanner(modelsBanner, 'Standard wiederhergestellt — es gilt die Endpunkt-Liste.', 'ok');
         return loadModels();
       })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(reportFailure(modelsBanner, 'Wiederherstellen fehlgeschlagen.'));
   });
 
   // ---------- Extension-Download (.trex) ----------
@@ -3121,7 +3278,7 @@ export const adminPageHtml = `<!doctype html>
           showBanner(trexBanner, 'Manifest heruntergeladen — in Tableau als Erweiterung auswählen.', 'ok');
         });
       })
-      .catch(function () { /* adminFetch hat bei 401 schon reagiert */ });
+      .catch(reportFailure(trexBanner, 'Download fehlgeschlagen.'));
   });
 
   // ---------- Nutzungsstatistik ----------
@@ -3140,8 +3297,9 @@ export const adminPageHtml = `<!doctype html>
     showBanner(statsBanner, '', 'ok');
     statsGrid.innerHTML = '';
     totalTurns.textContent = '–';
+    dashboardStatsBody.innerHTML = '';
     adminFetch('/stats?days=' + encodeURIComponent(selectedStatsDays()))
-      .then(function (res) { return res.json(); })
+      .then(function (res) { if (!res.ok) throw new Error('load'); return res.json(); })
       .then(function (data) {
         renderStats(data.rows || []);
         renderDashboardStats(data.dashboards || []);

@@ -24,8 +24,9 @@ export default defineConfig({
     proxy: {
       // Dev: Same-Origin über den Vite-Proxy — kein CORS nötig.
       '/api': `http://localhost:${serverPort()}`,
-      // Tableau-Desktop-Login: Die Extension holt den Code bei der Middleware ab (ee/server/src/auth-routes.ts).
-      '/auth/callback/relay': `http://localhost:${serverPort()}`,
+      // SSO: Callback-Seite und Desktop-Relay (ee/server/src/auth-routes.ts) am Origin der Extension —
+      // sie nimmt nur Redirect-URIs ihres eigenen Backends an (OVP_PUBLIC_URL=http://localhost:5173).
+      '/auth/callback': `http://localhost:${serverPort()}`,
     },
   },
   build: {

@@ -34,6 +34,9 @@ const TOOL_LABEL_KEYS: Record<string, string> = {
   tableau_metadata_search: 'message.tool.tableau_metadata_search',
   tableau_metadata_field: 'message.tool.tableau_metadata_field',
   tableau_view_data: 'message.tool.tableau_view_data',
+  tableau_datasource_search: 'message.tool.tableau_datasource_search',
+  tableau_datasource_fields: 'message.tool.tableau_datasource_fields',
+  tableau_datasource_query: 'message.tool.tableau_datasource_query',
   propose_watch_rule: 'message.tool.propose_watch_rule',
 };
 

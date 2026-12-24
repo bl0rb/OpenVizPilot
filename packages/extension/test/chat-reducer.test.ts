@@ -180,3 +180,23 @@ describe.skipIf(EE_STUB)('chat-reducer watch proposal derivation', () => {
     expect(lastAssistant(items)?.watchProposal).toBeUndefined();
   });
 });
+
+// Manche Provider liefern keine Call-IDs, die Middleware vergibt sie dann je Antwort neu (call_0, call_1 …).
+describe('chat-reducer with call ids repeated across rounds', () => {
+  it('keeps the earlier step and tracks the running one', () => {
+    let items: ChatItem[] = [];
+    items = reducer(items, { type: 'user', text: 'Frage 1' });
+    items = reducer(items, { type: 'tool', callId: 'call_0', name: 'get_filters', status: 'running' });
+    items = reducer(items, { type: 'tool', callId: 'call_0', name: 'get_filters', status: 'done', preview: 'Region: Süd' });
+    items = reducer(items, { type: 'user', text: 'Frage 2' });
+    items = reducer(items, { type: 'round-start' });
+    items = reducer(items, { type: 'tool', callId: 'call_0', name: 'lookup_metric', status: 'running' });
+    items = reducer(items, { type: 'tool', callId: 'call_0', name: 'lookup_metric', status: 'done', preview: 'metric: Marge\n\n…' });
+    items = reducer(items, { type: 'round-start' });
+    items = reducer(items, { type: 'finalize', text: 'Die Marge …' });
+    expect(items.filter((i) => i.kind === 'user' || i.kind === 'tool').map((i) => (i.kind === 'tool' ? `${i.name}:${i.status}` : i.text))).toEqual([
+      'Frage 1', 'get_filters:done', 'Frage 2', 'lookup_metric:done',
+    ]);
+    expect(lastAssistant(items)?.verifiedMetrics).toEqual(['Marge']);
+  });
+});

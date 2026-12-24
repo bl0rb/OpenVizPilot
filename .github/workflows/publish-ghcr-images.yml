@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag to publish (for example 0.2.0)"
+        description: "Release version without v (for example 0.2.0); run the workflow from tag v<version>"
         required: true
         type: string
 
@@ -44,6 +44,19 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # Ein manueller Lauf baut, was als "Use workflow from" gewählt ist. Nur auf dem
+      # Release-Tag selbst gehören Checkout, CI-Gate, Signatur und Version zusammen.
+      - name: Require the release tag as ref
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.tag }}
+        run: |
+          if [ "${GITHUB_REF}" != "refs/tags/v${VERSION}" ]; then
+            echo "::error title=Falscher Ref::Lauf auf ${GITHUB_REF}, erwartet refs/tags/v${VERSION} — unter 'Use workflow from' den Release-Tag wählen."
+            exit 1
+          fi
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -69,12 +82,14 @@ jobs:
         id: tag
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${GITHUB_REF_NAME#v}"
-          fi
+          # Auch beim manuellen Lauf ist der Ref der Release-Tag (Schritt oben).
+          TAG="${GITHUB_REF_NAME#v}"
           echo "value=${TAG}" >> "$GITHUB_OUTPUT"
+          # :latest nur für das höchste finale Release: Vorabversionen (mit Bindestrich, z. B.
+          # 0.2.0-rc.1) und der Neubau einer älteren Version dürfen es nicht verschieben.
+          TAGS="$(git ls-remote --tags --refs origin 'v[0-9]*')"
+          HIGHEST="$(sed 's|.*refs/tags/v||' <<< "$TAGS" | grep -v -- - | sort -V | tail -n1 || true)"
+          if [ "$TAG" = "$HIGHEST" ]; then echo "latest=true" >> "$GITHUB_OUTPUT"; else echo "latest=false" >> "$GITHUB_OUTPUT"; fi
 
       - name: Extract Docker metadata
         id: meta
@@ -83,8 +98,7 @@ jobs:
           images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=${{ steps.tag.outputs.value }}
-            # Pre-release tags (anything with a hyphen, e.g. 0.2.0-rc.1) must not move latest
-            type=raw,value=latest,enable=${{ !contains(steps.tag.outputs.value, '-') }}
+            type=raw,value=latest,enable=${{ steps.tag.outputs.latest }}
 
       - name: Build and push image
         id: build
@@ -100,8 +114,6 @@ jobs:
           build-args: |
             OVP_APP_VERSION=${{ steps.tag.outputs.value }}
 
-      # Nur echte Tag-Builds signieren, nicht workflow_dispatch-Reruns
-      # (die z. B. für den permission_denied-Retry ohne "v"-Tag laufen).
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
@@ -129,4 +141,4 @@ jobs:
       - name: Explain permission_denied on push
         if: failure() && steps.build.outcome == 'failure'
         run: |
-          echo "::error title=GHCR-Push abgelehnt::Falls 'permission_denied: write_package': Package ${{ env.IMAGE }} mit diesem Repository verknüpfen — GitHub → Packages → Package settings → Manage Actions access → Repository hinzufügen, Rolle 'Write'. Danach diesen Workflow erneut ausführen (workflow_dispatch, Tag ohne 'v')."
+          echo "::error title=GHCR-Push abgelehnt::Falls 'permission_denied: write_package': Package ${{ env.IMAGE }} mit diesem Repository verknüpfen — GitHub → Packages → Package settings → Manage Actions access → Repository hinzufügen, Rolle 'Write'. Danach 'Re-run failed jobs' am Tag-Lauf oder workflow_dispatch mit dem Release-Tag als Ref (Eingabe ohne 'v')."

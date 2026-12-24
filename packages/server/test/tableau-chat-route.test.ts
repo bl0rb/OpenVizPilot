@@ -19,16 +19,17 @@ function config(): AppConfig {
 async function requestWith(
   tableau: unknown,
   tableauApi = true,
-  options: { serverData?: boolean; hasEeFeature?: (feature: string) => Promise<boolean>; mode?: string; body?: Record<string, unknown>; mcp?: unknown } = {},
+  options: { serverData?: boolean; hasEeFeature?: (feature: string) => Promise<boolean>; mode?: string; body?: Record<string, unknown>; mcp?: unknown; scopeGuard?: boolean } = {},
 ) {
-  const { serverData = false, hasEeFeature = async () => false, mode, body: extra = {}, mcp = null } = options;
-  const completion = vi.fn(async () => (async function* () {
-    yield { choices: [{ delta: {}, finish_reason: 'stop' }] };
-  })());
+  const { serverData = false, hasEeFeature = async () => false, mode, body: extra = {}, mcp = null, scopeGuard = false } = options;
+  // Mit scopeGuard ist der erste (nicht gestreamte) Aufruf der des Guards.
+  const completion = vi.fn(async (request: { stream?: boolean }) => (request.stream
+    ? (async function* () { yield { choices: [{ delta: {}, finish_reason: 'stop' }] }; })()
+    : { choices: [{ message: { content: 'JA' } }] }));
   const app = new Hono<AuthVariables>();
   app.use('*', async (c, next) => { c.set('userAccess', { ai: true, tableauApi, serverData }); await next(); });
   app.route('/', createChatRoute(
-    config(), createLogger('error'), { chat: { completions: { create: completion } } } as unknown as OpenAI,
+    { ...config(), scopeGuardEnabled: scopeGuard }, createLogger('error'), { chat: { completions: { create: completion } } } as unknown as OpenAI,
     null, null, hasEeFeature as never, mcp as never, tableau as never,
   ));
   const response = await app.request('/', {
@@ -91,6 +92,26 @@ describe('tableau_view_data chat tool registry (W5)', () => {
     const body = await requestWith({ available: available() }, true, { serverData: true, hasEeFeature: async (f) => f === 'serverData' });
     expect(body.tools.map((tool) => tool.function.name)).toContain('tableau_view_data');
     expect(body.messages[0]!.content).toContain('TABLEAU-VIEW-DATEN');
+  });
+});
+
+describe('scope guard and server data', () => {
+  const guardPrompt = async (options: { serverData: boolean; licensed: boolean }) => {
+    const body = await requestWith({ available: async () => true }, true, {
+      serverData: options.serverData, hasEeFeature: async () => options.licensed, mode: 'investigate-estate', scopeGuard: true,
+    });
+    const prompt = body.messages[0]!.content;
+    expect(prompt).toContain('Themen-Filter');
+    return prompt;
+  };
+
+  it('tells the guard about view and data source queries only with both the license and the grant', async () => {
+    expect(await guardPrompt({ serverData: true, licensed: true })).toContain('tableau_datasource_query');
+    for (const denied of [{ serverData: false, licensed: true }, { serverData: true, licensed: false }]) {
+      const prompt = await guardPrompt(denied);
+      expect(prompt).not.toContain('tableau_datasource_query');
+      expect(prompt).toContain('Rohdaten-Abfragen');
+    }
   });
 });
 

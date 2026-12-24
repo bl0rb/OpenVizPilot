@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { adminPageHtml } from '../src/admin-page';
 import { createApp } from '../src/app';
 import { loadEnv } from '../src/env';
+import { authSettings, htmlReply, jsonReply, networkError, openAdminPage } from './admin-page-harness';
 
 describe('admin presentation', () => {
   it('gates dashboard editing on a selection and guards unsaved changes', () => {
@@ -285,7 +286,6 @@ describe('admin page inline script', () => {
     expect(adminPageHtml).toContain("'users-admin': function () { loadUsers(); loadUserAccess(); },");
     expect(adminPageHtml).toContain("adminFetch('/user-access')");
     expect(adminPageHtml).toContain("adminFetch('/user-access/' + encodeURIComponent(u.id)");
-    expect(adminPageHtml).toContain("{ ai: aiInput.checked, tableauApi: tableauInput.checked, serverData: serverDataInput.checked, admin: adminInput.checked }");
     expect(adminPageHtml).toContain("'SSO · ' + (u.issuer || 'Issuer unbekannt') + ' · subject: '");
     expect(adminPageHtml).toContain("'Lokal · ' + (u.subject || u.id)");
     expect(adminPageHtml).toContain("status.textContent = aiInput.checked || tableauInput.checked ? 'freigegeben' : 'ausstehend'");
@@ -344,5 +344,457 @@ describe('help tooltips', () => {
   it('no longer ships the removed first-run checklist', () => {
     expect(adminPageHtml).not.toContain('Ersteinrichtung in dieser Reihenfolge');
     expect(adminPageHtml).not.toContain('id="setup-checklist"');
+  });
+});
+
+const outage = jsonReply(503, { error: 'Datenbank nicht erreichbar' });
+const viewLoads = [
+  '/system', '/stats?days=7', '/auth-settings', '/users', '/user-access', '/commands', '/playbooks', '/metrics', '/llm-endpoint', '/models', '/stats?days=30',
+];
+
+/** Das ausgelieferte Skript wirklich ausführen — Teilstring- und Syntaxprüfungen sehen keine Laufzeitfehler. */
+describe('admin page at runtime', () => {
+  it.each([['with the bundled enterprise scripts', true], ['without enterprise scripts, as in the core build', false]])('loads every area after sign-in %s', async (_label, enterprise) => {
+    const page = await openAdminPage({ enterprise });
+    const loaded = page.calls.filter((call) => call.method === 'GET').map((call) => call.path);
+    for (const path of viewLoads) expect(loaded, path).toContain(path);
+    expect(page.all('#overview-list .status-chip').map((chip) => chip.textContent)).not.toContain('Lade …');
+    expect(page.warnsOnClose()).toBe(false);
+  });
+
+  it('switches through all areas and still warns about unsaved changes without enterprise scripts', async () => {
+    const page = await openAdminPage({ enterprise: false });
+    for (const option of page.all('#admin-navigation option')) {
+      await page.open(option.value);
+      expect(page.el(option.value).hidden, option.value).toBe(false);
+    }
+    await page.click('add-command');
+    expect(page.warnsOnClose()).toBe(true);
+  });
+
+  describe('failed loading never looks like an empty default', () => {
+    const catalogs = [
+      { view: 'commands-admin', path: '/commands', banner: 'commands-banner', source: 'commands-source', add: 'add-command', save: 'save-commands', rows: '#commands-body tr' },
+      { view: 'metrics-admin', path: '/metrics', banner: 'metrics-banner', source: 'metrics-source', add: 'add-metric', save: 'save-metrics', rows: '#metrics-body tr' },
+      { view: 'models-admin', path: '/models', banner: 'models-banner', source: 'models-source', add: 'add-model', save: 'save-models', rows: '#models-body tr' },
+    ];
+
+    it.each(catalogs)('$path: shows the error and blocks saving until a load succeeded', async ({ view, path, banner, source, add, save, rows }) => {
+      const page = await openAdminPage({ enterprise: false, routes: { [`GET ${path}`]: outage } });
+      expect(page.banner(banner)).toMatch(/^error: .* konnten nicht geladen werden/);
+      expect(page.el(source).textContent).toBe('');
+      await page.click(add);
+      await page.click(save);
+      expect(page.sent('PUT', path)).toEqual([]);
+
+      page.reply({ [`GET ${path}`]: { source: 'custom', commands: [{ name: 'a' }], metrics: [{ id: 'a', name: 'A' }], models: [{ id: 'a', label: 'A' }] } });
+      await page.open(view);
+      expect(page.banner(banner)).toBe('');
+      expect(page.all(rows)).toHaveLength(1);
+      page.reply({ [`PUT ${path}`]: { ok: true } });
+      await page.click(save);
+      expect(page.sent('PUT', path)).toHaveLength(1);
+      // Das erneute Laden nach dem Speichern lässt die Bestätigung stehen.
+      expect(page.banner(banner)).toMatch(/^ok: Gespeichert/);
+    });
+
+    it('/users and /stats report the error instead of "Noch keine …"', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { 'GET /users': outage, 'GET /stats': outage } });
+      expect(page.banner('users-banner')).toMatch(/^error: Benutzerkonten konnten nicht geladen werden/);
+      expect(page.el('users-body').textContent).toBe('');
+      expect(page.banner('stats-banner')).toBe('error: Statistik konnte nicht geladen werden.');
+      expect(page.el('stats-grid').textContent).toBe('');
+      expect(page.el('dashboard-stats-body').textContent).toBe('');
+      page.reply({ 'GET /users': { users: [] } });
+      await page.open('users-admin');
+      expect(page.banner('users-banner')).toBe('');
+      expect(page.el('users-body').textContent).toBe('Noch keine Benutzerkonten.');
+    });
+
+    it.each([['server error', outage], ['HTML answer from a proxy', htmlReply(502)], ['network error', networkError]])('/system reports a %s instead of edition "Core" and an unknown version', async (_label, failure) => {
+      const page = await openAdminPage({ enterprise: false, routes: { 'GET /system': failure } });
+      expect(page.banner('system-banner')).toMatch(/^error: Version, Edition und Umgebung konnten nicht geladen werden/);
+      for (const key of ['version', 'edition', 'environment', 'database', 'started']) expect(page.el(`sys-${key}`).textContent, key).toBe('–');
+      page.reply({ 'GET /system': { version: '1.0.0', edition: 'enterprise', environment: 'test', database: 'sqlite' } });
+      await page.open('license-admin');
+      expect(page.banner('system-banner')).toBe('');
+      expect(page.el('sys-edition').textContent).toBe('Enterprise');
+    });
+
+    it.each([['server error', outage], ['network error', networkError]])('/license/installations reports a %s instead of an empty list', async (_label, failure) => {
+      const installations = [{ id: 'inst-b', environment: 'test' }];
+      const page = await openAdminPage({ enterprise: false, routes: { 'GET /license/installations': { installations } } });
+      expect(page.all('#license-installations-body tr')).toHaveLength(1);
+      page.reply({ 'GET /license/installations': failure });
+      await page.open('license-admin');
+      expect(page.el('license-installations-box').hidden).toBe(false);
+      expect(page.el('license-installations-hint').hidden).toBe(false);
+      expect(page.el('license-installations-hint').textContent).toMatch(/^Installationen konnten nicht geladen werden/);
+      expect(page.all('#license-installations-body tr')).toHaveLength(0);
+      page.reply({ 'GET /license/installations': { installations } });
+      await page.open('overview-admin');
+      await page.open('license-admin');
+      expect(page.el('license-installations-hint').hidden).toBe(true);
+      expect(page.all('#license-installations-body tr')).toHaveLength(1);
+    });
+  });
+
+  describe('sign-in dialogs', () => {
+    const oidc = { provider: 'keycloak', issuer: 'https://idp.example.com/realms/a', clientId: 'ovp', scopes: 'openid profile email' };
+    const saved = { 'PUT /auth-settings': authSettings() };
+    const submit = async (page: Awaited<ReturnType<typeof openAdminPage>>, dialog: string) => {
+      page.all(`#${dialog} button[type="submit"]`)[0]!.click();
+      await page.settle();
+    };
+
+    it('sends only the fields of the opened dialog plus the stored mode', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { ...saved, 'GET /auth-settings': authSettings({ mode: 'oidc', oidc }, { stored: { mode: 'oidc', oidc } }) } });
+      await page.click('auth-url-edit');
+      page.el('auth-public-url').enter('https://neu.example.com');
+      await submit(page, 'auth-url-dialog');
+      await page.click('auth-mode-edit');
+      page.el('auth-mode').value = 'none';
+      await submit(page, 'auth-mode-dialog');
+      expect(page.sent('PUT', '/auth-settings')).toEqual([{ mode: 'oidc', publicUrl: 'https://neu.example.com' }, { mode: 'none' }]);
+    });
+
+    it('saves single sign-on without touching the public URL', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { ...saved, 'GET /auth-settings': authSettings({ publicUrl: '' }) } });
+      await page.click('oidc-edit');
+      page.el('oidc-provider').value = 'keycloak';
+      page.el('oidc-issuer').enter(oidc.issuer);
+      page.el('oidc-client-id').enter('ovp');
+      await submit(page, 'oidc-dialog');
+      expect(page.sent('PUT', '/auth-settings')).toEqual([{ mode: 'local', oidc }]);
+    });
+
+    it('never offers the browser address as public URL', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { ...saved, 'GET /auth-settings': authSettings({ mode: 'none', publicUrl: '' }) } });
+      expect(page.el('auth-public-url').value).toBe('');
+      expect(page.el('oidc-redirect').value).toBe('');
+    });
+
+    it('refuses to replace the shared-token mode from the environment as a side effect', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { ...saved, 'GET /auth-settings': authSettings({ mode: 'token', source: 'env' }) } });
+      await page.click('auth-url-edit');
+      page.el('auth-public-url').enter('https://chat.example.com');
+      await submit(page, 'auth-url-dialog');
+      expect(page.banner('auth-url-banner')).toMatch(/^error: .*Shared-Token-Modus/);
+      await page.click('auth-mode-edit');
+      await submit(page, 'auth-mode-dialog');
+      expect(page.banner('auth-mode-banner')).toBe('error: Bitte einen Anmeldemodus auswählen.');
+      expect(page.sent('PUT', '/auth-settings')).toEqual([]);
+      // Der ausdrückliche Wechsel bleibt möglich.
+      page.el('auth-mode').value = 'local';
+      await submit(page, 'auth-mode-dialog');
+      expect(page.sent('PUT', '/auth-settings')).toEqual([{ mode: 'local' }]);
+    });
+
+    it('keeps the dialogs and the licence form locked while the settings could not be loaded', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { ...saved, 'GET /auth-settings': jsonReply(500, { error: 'Einstellungen nicht lesbar' }) } });
+      for (const id of ['auth-mode', 'auth-url', 'oidc']) {
+        await page.click(`${id}-edit`);
+        expect(page.el(`${id}-dialog`).open, id).toBe(false);
+      }
+      expect(page.banner('auth-banner')).toMatch(/^error: Anmelde-Einstellungen konnten nicht geladen werden/);
+      page.el('license-token').value = 'payload.signatur';
+      await page.click('save-license');
+      expect(page.banner('license-banner')).toMatch(/^error: Lizenzstatus noch nicht geladen/);
+      expect(page.sent('PUT', '/auth-settings')).toEqual([]);
+      page.reply({ 'GET /auth-settings': authSettings() });
+      await page.open('auth-admin');
+      expect(page.banner('auth-banner')).toBe('');
+      expect(page.el('auth-mode-edit').disabled).toBe(false);
+    });
+
+    describe('with unreadable stored settings', () => {
+      const blocked = authSettings({ mode: 'none', source: 'env', publicUrl: '', blockedReason: 'Anmelde-Einstellungen nicht lesbar — Zugriff gesperrt.' }, { storedUnreadable: true });
+      // Der Prozess arbeitet noch mit dem Cache: nichts gesperrt, der gespeicherte Stand ist trotzdem unlesbar.
+      const cached = authSettings({ mode: 'oidc', oidc, license: { status: 'valid', kid: 'k', features: ['sso'] } }, { storedUnreadable: true });
+
+      it.each([['blocked', blocked], ['still running on the cached state', cached]])('warns and refuses licence, URL and SSO while %s, until a mode is chosen explicitly', async (_label, settings) => {
+        const page = await openAdminPage({ enterprise: false, routes: { ...saved, 'GET /auth-settings': settings } });
+        for (const id of ['auth-unreadable', 'license-unreadable']) expect(page.el(id).hidden, id).toBe(false);
+        expect(page.el('auth-status-chip').dataset.level).toBe('error');
+        const refused = /^error: Die gespeicherten Einstellungen sind nicht lesbar — zuerst unter „Anmeldung“ den Anmeldemodus wählen/;
+        for (const id of ['auth-url', 'oidc']) {
+          await page.click(`${id}-edit`);
+          await submit(page, `${id}-dialog`);
+          expect(page.banner(`${id}-banner`), id).toMatch(refused);
+          page.all(`#${id}-dialog [data-dialog-cancel]`)[0]!.click();
+          await page.settle();
+        }
+        page.el('license-token').value = 'payload.signatur';
+        await page.click('save-license');
+        expect(page.banner('license-banner')).toMatch(refused);
+        await page.click('remove-license');
+        expect(page.banner('license-banner')).toMatch(refused);
+        // Auch der Modus-Dialog schreibt nichts, solange niemand gewählt hat.
+        await page.click('auth-mode-edit');
+        await submit(page, 'auth-mode-dialog');
+        expect(page.banner('auth-mode-banner')).toBe('error: Bitte einen Anmeldemodus auswählen.');
+        expect(page.sent('PUT', '/auth-settings')).toEqual([]);
+
+        page.el('auth-mode').value = 'local';
+        await submit(page, 'auth-mode-dialog');
+        expect(page.sent('PUT', '/auth-settings')).toEqual([{ mode: 'local' }]);
+        for (const id of ['auth-unreadable', 'license-unreadable']) expect(page.el(id).hidden, id).toBe(true);
+        page.el('license-token').value = 'payload.signatur';
+        await page.click('save-license');
+        expect(page.sent('PUT', '/auth-settings').at(-1)).toEqual({ mode: 'local', license: 'payload.signatur' });
+      });
+
+      it('does not claim a Core installation and is resolved by a reset', async () => {
+        const page = await openAdminPage({ enterprise: false, routes: { 'GET /auth-settings': blocked, 'DELETE /auth-settings': authSettings({ mode: 'none', source: 'env' }) } });
+        expect(page.el('license-status-chip').textContent).toBe('Nicht lesbar');
+        expect(page.el('license-summary').textContent).toContain('Lizenzstatus unbekannt');
+        await page.click('reset-auth');
+        expect(page.el('auth-unreadable').hidden).toBe(true);
+        expect(page.el('license-status-chip').textContent).toBe('Core-Edition');
+      });
+    });
+
+    describe('client secret', () => {
+      const state = (clientSecretUnreadable: boolean, extra: Record<string, unknown> = {}) =>
+        authSettings({ mode: 'oidc', oidc }, { stored: { mode: 'oidc', oidc: { ...oidc, clientSecretUnreadable }, hasClientSecret: true }, ...extra });
+
+      it('is locked with an explanation without OVP_SECRET_KEY, while the other values can still be saved', async () => {
+        const page = await openAdminPage({ enterprise: false, routes: { ...saved, 'GET /auth-settings': authSettings({}, { secretKeyConfigured: false }) } });
+        expect(page.el('oidc-client-secret').disabled).toBe(true);
+        expect(page.el('oidc-client-secret-state').hidden).toBe(false);
+        expect(page.el('oidc-client-secret-state').textContent).toMatch(/^OVP_SECRET_KEY ist nicht gesetzt.*OVP_OIDC_CLIENT_SECRET/);
+        page.el('oidc-provider').value = 'keycloak';
+        page.el('oidc-issuer').enter(oidc.issuer);
+        page.el('oidc-client-id').enter('ovp');
+        await page.click('oidc-edit');
+        await submit(page, 'oidc-dialog');
+        expect(page.sent('PUT', '/auth-settings')).toEqual([{ mode: 'local', oidc }]);
+      });
+
+      it('is open without a warning when the key is set and the stored secret is readable', async () => {
+        const page = await openAdminPage({ enterprise: false, routes: { 'GET /auth-settings': state(false) } });
+        expect(page.el('oidc-client-secret').disabled).toBe(false);
+        expect(page.el('oidc-client-secret-state').hidden).toBe(true);
+        expect(page.el('oidc-client-secret').placeholder).toMatch(/^gespeichert/);
+      });
+
+      it('asks to enter an unreadable secret again', async () => {
+        const page = await openAdminPage({ enterprise: false, routes: { ...saved, 'GET /auth-settings': state(true) } });
+        expect(page.el('oidc-status-chip').textContent).toBe('Secret nicht lesbar');
+        expect(page.el('oidc-client-secret-state').textContent).toContain('das Secret erneut eingeben und speichern');
+        expect(page.el('oidc-client-secret').placeholder).toBe('nicht lesbar — erneut eingeben');
+        await page.click('oidc-edit');
+        page.el('oidc-client-secret').enter('synthetisch');
+        await submit(page, 'oidc-dialog');
+        expect(page.sent('PUT', '/auth-settings')).toEqual([{ mode: 'oidc', oidc: { ...oidc, clientSecret: 'synthetisch' } }]);
+      });
+
+      it('points to the original key when the secret is unreadable because OVP_SECRET_KEY is missing', async () => {
+        const page = await openAdminPage({ enterprise: false, routes: { 'GET /auth-settings': state(true, { secretKeyConfigured: false }) } });
+        expect(page.el('oidc-client-secret').disabled).toBe(true);
+        expect(page.el('oidc-client-secret-state').textContent).toMatch(/weil OVP_SECRET_KEY nicht gesetzt ist — den ursprünglichen Schlüssel wieder setzen/);
+        expect(page.el('oidc-client-secret-state').textContent).not.toMatch(/erneut eingeben/);
+      });
+
+      it('shows the rejection of a new secret in the dialog', async () => {
+        const error = 'OVP_SECRET_KEY ist nicht gesetzt — alternativ OVP_OIDC_CLIENT_SECRET setzen.';
+        const page = await openAdminPage({ enterprise: false, routes: { 'GET /auth-settings': state(false), 'PUT /auth-settings': jsonReply(400, { error, code: 'secret_key_missing' }) } });
+        await page.click('oidc-edit');
+        page.el('oidc-client-secret').enter('synthetisch');
+        await submit(page, 'oidc-dialog');
+        expect(page.el('oidc-dialog').open).toBe(true);
+        expect(page.banner('oidc-banner')).toBe(`error: ${error}`);
+      });
+    });
+
+    it('keeps the last known settings when a reset fails', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { ...saved, 'DELETE /auth-settings': outage } });
+      await page.click('reset-auth');
+      expect(page.banner('auth-banner')).toBe('error: Wiederherstellen fehlgeschlagen');
+      await page.click('auth-url-edit');
+      await submit(page, 'auth-url-dialog');
+      expect(page.sent('PUT', '/auth-settings')).toEqual([{ mode: 'local', publicUrl: 'https://chat.example.com' }]);
+    });
+  });
+
+  it('warns about an unreadable LLM override and keeps the reset available, also while the cached endpoint still works', async () => {
+    const endpoint = (blockedReason: string | null) => ({
+      effective: { baseUrl: 'http://llm.example/v1', source: 'env', apiKeyHint: 'abcd', blockedReason }, stored: { baseUrl: null, updatedAt: null }, storedUnreadable: true,
+      env: { baseUrl: 'http://llm.example/v1', apiKeyHint: 'abcd' }, defaultModel: 'm', modelAllowlist: null, timeoutMs: 60000, maxRetries: 0, canOverride: true, secretKeyConfigured: true,
+    });
+    const page = await openAdminPage({ enterprise: false, routes: { 'GET /llm-endpoint': endpoint('LLM-Einstellungen nicht lesbar.') } });
+    expect(page.banner('llm-banner')).toMatch(/^error: Die gespeicherte Überschreibung ist nicht lesbar\. LLM-Aufrufe sind gesperrt.*Auf Env zurücksetzen/);
+    expect(page.el('llm-reset').hidden).toBe(false);
+    page.reply({ 'GET /llm-endpoint': endpoint(null) });
+    await page.open('models-admin');
+    expect(page.banner('llm-banner')).toMatch(/^error: Die gespeicherte Überschreibung ist nicht lesbar\. Bis zum Neustart/);
+  });
+
+  it('sends only the changed grants, so a stale table cannot restore revoked ones', async () => {
+    const id = 'a'.repeat(64);
+    const page = await openAdminPage({
+      enterprise: false,
+      routes: { 'GET /user-access': { storeAvailable: true, users: [{ id, provider: 'local', subject: 'x', displayName: 'X', ai: false, tableauApi: true, serverData: true, admin: true }] }, [`PUT /user-access/${id}`]: { ok: true } },
+    });
+    const toggle = (label: string) => page.all(`#user-access-body [aria-label="${label} für X"]`)[0]!.click();
+    const save = async () => { page.all('#user-access-body button')[0]!.click(); await page.settle(); };
+    toggle('AI-Chat');
+    await save();
+    toggle('Admin');
+    toggle('Serverdaten');
+    await save();
+    await save();
+    expect(page.sent('PUT', `/user-access/${id}`)).toEqual([{ ai: true }, { serverData: false, admin: false }]);
+    expect(page.banner('user-access-banner')).toBe('info: Keine Änderungen.');
+  });
+
+  it('sends the same change again when saving grants failed', async () => {
+    const id = 'b'.repeat(64);
+    const page = await openAdminPage({
+      enterprise: false,
+      routes: { 'GET /user-access': { storeAvailable: true, users: [{ id, provider: 'local', subject: 'x', displayName: 'X', ai: true, tableauApi: true }] }, [`PUT /user-access/${id}`]: outage },
+    });
+    page.all('#user-access-body [aria-label="AI-Chat für X"]')[0]!.click();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      page.all('#user-access-body button')[0]!.click();
+      await page.settle();
+      expect(page.banner('user-access-banner')).toBe('error: Datenbank nicht erreichbar');
+    }
+    expect(page.sent('PUT', `/user-access/${id}`)).toEqual([{ ai: false }, { ai: false }]);
+  });
+
+  describe('unsaved changes', () => {
+    it('keeps slash commands, models and the LLM form when switching areas, and warns before closing', async () => {
+      const page = await openAdminPage({ enterprise: false });
+      await page.open('commands-admin');
+      await page.click('add-command');
+      await page.open('models-admin');
+      expect(page.warnsOnClose()).toBe(true);
+      page.all('#commands-body tr')[1]!.remove();
+      expect(page.warnsOnClose()).toBe(false);
+      page.all('#models-body input')[1]!.enter('Neuer Name');
+      expect(page.warnsOnClose()).toBe(true);
+      await page.open('overview-admin');
+      await page.open('models-admin');
+      expect(page.all('#models-body input')[1]!.value).toBe('Neuer Name');
+      page.all('#models-body input')[1]!.enter('Modell A');
+      page.el('llm-form-url').enter('http://neu.example/v1');
+      expect(page.warnsOnClose()).toBe(true);
+      await page.open('commands-admin');
+      await page.open('models-admin');
+      expect(page.el('llm-form-url').value).toBe('http://neu.example/v1');
+      page.el('llm-form-url').enter('http://llm.example/v1');
+      expect(page.warnsOnClose()).toBe(false);
+    });
+
+    it('keeps an added command row across a visit to another area and reloads once nothing is unsaved', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { 'PUT /commands': { ok: true } } });
+      await page.open('commands-admin');
+      await page.click('add-command');
+      await page.open('usage-admin');
+      await page.open('commands-admin');
+      expect(page.all('#commands-body tr')).toHaveLength(2);
+      await page.click('save-commands');
+      expect(page.sent('PUT', '/commands')).toHaveLength(1);
+      const loads = page.sent('GET', '/commands').length;
+      await page.open('usage-admin');
+      await page.open('commands-admin');
+      expect(page.sent('GET', '/commands')).toHaveLength(loads + 1);
+    });
+
+    it('warns about unsaved metrics', async () => {
+      const page = await openAdminPage({ enterprise: false });
+      page.all('#metrics-body button')[1]!.click();
+      expect(page.warnsOnClose()).toBe(true);
+    });
+  });
+
+  describe('network and proxy failures on writing', () => {
+    it.each([['network error', networkError], ['HTML answer from a proxy', htmlReply(502)]])('reports a %s for every catalogue', async (_label, failure) => {
+      const page = await openAdminPage({
+        enterprise: false,
+        routes: Object.fromEntries(['commands', 'metrics', 'models'].flatMap((name) => [[`PUT /${name}`, failure], [`DELETE /${name}`, failure]])),
+      });
+      for (const name of ['commands', 'metrics', 'models']) {
+        await page.click(`save-${name}`);
+        expect(page.banner(`${name}-banner`), name).toBe('error: Speichern fehlgeschlagen.');
+        await page.click(`reset-${name}`);
+        expect(page.banner(`${name}-banner`), name).toBe('error: Wiederherstellen fehlgeschlagen.');
+      }
+    });
+
+    it('reports it for the LLM reset, the model lookup and both downloads', async () => {
+      const page = await openAdminPage({
+        enterprise: false,
+        routes: { 'DELETE /llm-endpoint': networkError, 'GET /upstream-models': networkError, 'GET /trex': networkError, 'GET /license/activation-request': networkError },
+      });
+      await page.click('llm-reset');
+      expect(page.banner('llm-banner')).toBe('error: Zurücksetzen fehlgeschlagen.');
+      await page.click('lookup-models');
+      expect(page.banner('models-banner')).toBe('error: Lookup fehlgeschlagen.');
+      await page.click('trex-download');
+      expect(page.banner('trex-banner')).toBe('error: Download fehlgeschlagen.');
+      await page.click('activation-request-download');
+      expect(page.banner('license-banner')).toBe('error: Anfrage fehlgeschlagen');
+    });
+  });
+
+  describe('open dialogs', () => {
+    it('closes them when the session expires, so the sign-in form is reachable', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { 'PUT /auth-settings': jsonReply(401, { error: 'unauthorized' }) } });
+      await page.click('auth-url-edit');
+      expect(page.el('auth-url-dialog').open).toBe(true);
+      page.all('#auth-url-dialog button[type="submit"]')[0]!.click();
+      await page.settle();
+      expect(page.el('gate').style.display).toBe('block');
+      expect(page.all('dialog[open]')).toHaveLength(0);
+    });
+
+    it('closes them when a link inside leads to another area', async () => {
+      const page = await openAdminPage({ enterprise: false, hash: '#auth-admin' });
+      await page.click('auth-mode-edit');
+      page.all('#oidc-license-hint a')[0]!.click();
+      await page.settle();
+      expect(page.el('auth-mode-dialog').open).toBe(false);
+      expect(page.el('license-admin').hidden).toBe(false);
+    });
+  });
+
+  it('rejects half-filled verified questions of a metric instead of dropping them', async () => {
+    const page = await openAdminPage({ enterprise: false });
+    page.all('#metrics-body button')[0]!.click();
+    await page.click('metric-add-question');
+    await page.click('metric-add-question');
+    const question = page.all('#metric-questions input')[1]!;
+    question.enter('Wie hoch ist der Umsatz?');
+    await page.click('metric-dialog-save');
+    expect(page.el('metric-dialog').open).toBe(true);
+    expect(page.banner('metric-dialog-banner')).toMatch(/^error: Geprüfte Fragen brauchen Frage und Antwortlogik/);
+    page.all('#metric-questions textarea')[1]!.enter('Nettoumsatz nennen.');
+    await page.click('metric-dialog-save');
+    expect(page.el('metric-dialog').open).toBe(false);
+    page.reply({ 'PUT /metrics': { ok: true } });
+    await page.click('save-metrics');
+    // Ganz leere Zeilen fallen weiterhin weg.
+    expect(page.sent('PUT', '/metrics')).toMatchObject([[{ id: 'umsatz', verifiedQuestions: [{ question: 'Wie hoch ist der Umsatz?', answerGuidance: 'Nettoumsatz nennen.' }] }]]);
+  });
+
+  it('makes explanations in table headers and legends reachable by keyboard and screen reader', async () => {
+    const page = await openAdminPage({ enterprise: false });
+    const terms = page.all('.help-term').filter((term) => term.parentElement!.tagName !== 'LABEL');
+    expect(terms.length).toBeGreaterThan(0);
+    for (const term of terms) {
+      expect(term.getAttribute('tabindex'), term.textContent).toBe('0');
+      expect(term.getAttribute('role')).toBe('button');
+      expect(page.el(term.getAttribute('aria-describedby')!).getAttribute('role')).toBe('tooltip');
+    }
+    const admin = page.el('help-access-admin').parentElement!;
+    const term = admin.children[0]!;
+    for (const key of ['Enter', ' ']) {
+      expect(term.dispatch('keydown', { key }).defaultPrevented).toBe(true);
+      expect(admin.getAttribute('aria-expanded')).toBe('true');
+      term.dispatch('keydown', { key: 'Escape' });
+      expect(admin.getAttribute('aria-expanded')).toBe('false');
+    }
   });
 });

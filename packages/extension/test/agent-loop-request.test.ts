@@ -19,8 +19,13 @@ let mixedToolsNext = false;
  * 'none', vom Loop selbst erzwungen) liefert er eine normale Textantwort.
  */
 let toolLoopActive = false;
+/** true = das Modell ignoriert toolChoice 'none' und liefert statt des Fazits wieder nur Tool-Calls. */
+let ignoresToolChoice = false;
 const localCall = { id: 'local-call', type: 'function', function: { name: 'get_selected_marks', arguments: '{"worksheet":"Map"}' } };
 const externalCall = { id: 'external-call', type: 'function', function: { name: 'mcp__web__search', arguments: '{"query":"Berlin"}' } };
+/** > 1 = so viele parallele Tool-Calls je Runde, sonst nur loopCall. */
+let callsPerRound = 1;
+let callCounter = 0;
 const approval = { ticket: 'signed-ticket', destination: 'https://search.example/mcp' };
 const loopCall = { id: 'loop-call', type: 'function', function: { name: 'get_filters', arguments: '{}' } };
 
@@ -40,12 +45,13 @@ vi.mock('../src/chat/sse-client', () => ({
       return;
     }
     if (toolLoopActive) {
-      if (request.toolChoice === 'none') {
+      if (request.toolChoice === 'none' && !ignoresToolChoice) {
         yield { event: 'delta', data: { content: 'Fazit' } };
         yield { event: 'done', data: { finishReason: 'stop' } };
         return;
       }
-      yield { event: 'tool_calls', data: { toolCalls: [loopCall] } };
+      const toolCalls = callsPerRound === 1 ? [loopCall] : Array.from({ length: callsPerRound }, () => ({ ...loopCall, id: `c${callCounter++}` }));
+      yield { event: 'tool_calls', data: { toolCalls } };
       yield { event: 'done', data: { finishReason: 'tool_calls' } };
       return;
     }
@@ -55,7 +61,15 @@ vi.mock('../src/chat/sse-client', () => ({
 }));
 
 const { ChatSession, TOOL_ROUNDS_BY_MODE } = await import('../src/chat/agent-loop');
-const { t } = await import('@openvizpilot/shared');
+const { chatRequestSchema, MAX_MESSAGES, t } = await import('@openvizpilot/shared');
+
+const callbacks = () => ({ onRoundStart: vi.fn(), onAssistantDelta: vi.fn(), onAssistantFinal: vi.fn(), onSuggestions: vi.fn(), onToolRun: vi.fn(), onNotice: vi.fn(), onError: vi.fn(), onDone: vi.fn() });
+type History = Array<{ role: string; content: string; tool_calls?: Array<{ id: string }>; tool_call_id?: string }>;
+/** Call-IDs ohne Tool-Ergebnis — OpenAI-kompatible Provider lehnen eine solche Historie mit 400 ab. */
+function unansweredCalls(messages: History): string[] {
+  const answered = new Set(messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id));
+  return messages.flatMap((m) => m.tool_calls ?? []).map((call) => call.id).filter((id) => !answered.has(id));
+}
 
 describe('ChatSession request contract', () => {
   it('routes mixed Tableau and external calls with matching grants and completes every tool pair', async () => {
@@ -265,6 +279,141 @@ describe('ChatSession request contract', () => {
       expect(estateCb.onNotice).toHaveBeenCalledWith(t('app.chat.toolBudgetReachedInvestigate'));
     } finally {
       toolLoopActive = false;
+    }
+  });
+});
+
+describe('ChatSession after an interrupted or failed tool', () => {
+  /** Wie die serverseitigen Tableau-Tools: wirft beim Abbruch, statt ein Ergebnis zu liefern. */
+  const throwsOnAbort = (_call: unknown, _approval: unknown, signal?: AbortSignal) =>
+    new Promise<string>((_resolve, reject) => signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+
+  it('completes the tool pairs when the tool throws on stop, so the next question is valid', async () => {
+    captured.length = 0;
+    mixedToolsNext = true;
+    const session = new ChatSession();
+    const cb = callbacks();
+    const executeTool = vi.fn(throwsOnAbort);
+    const pending = session.runTurn('Frage 1', { backendUrl: '', getContext: async () => '# ctx', executeTool }, cb);
+    await vi.waitFor(() => expect(executeTool).toHaveBeenCalled());
+    expect(session.stop()).toBe(true);
+    expect(session.stop()).toBe(false);
+    await pending;
+    expect(cb.onError).not.toHaveBeenCalled();
+    // Der Schritt dreht nicht endlos weiter.
+    expect(cb.onToolRun.mock.calls.map(([info]) => info.status)).toEqual(['running', 'done']);
+
+    await session.runTurn('Frage 2', { backendUrl: '', getContext: async () => '# ctx', executeTool }, callbacks());
+    const messages = captured.at(-1)!.request.messages as History;
+    expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'tool', 'user']);
+    expect(unansweredCalls(messages)).toEqual([]);
+  });
+
+  it('hands any other tool failure to the model as a result', async () => {
+    captured.length = 0;
+    mixedToolsNext = true;
+    const session = new ChatSession();
+    const cb = callbacks();
+    await session.runTurn('Frage', { backendUrl: '', getContext: async () => '# ctx', executeTool: async () => { throw new Error('kaputt'); } }, cb);
+    const messages = captured.at(-1)!.request.messages as History;
+    expect(unansweredCalls(messages)).toEqual([]);
+    expect(messages[2]!.content).toContain('kaputt');
+    expect(cb.onDone).toHaveBeenCalled();
+  });
+
+  it('keeps a discarded conversation out of the next one, even if its tool finishes later', async () => {
+    captured.length = 0;
+    mixedToolsNext = true;
+    const session = new ChatSession();
+    const cb = callbacks();
+    let finish = (_result: string) => undefined as void;
+    const pending = session.runTurn('Frage von A', { backendUrl: '', getContext: async () => '# ctx', executeTool: () => new Promise<string>((resolve) => { finish = resolve; }) }, cb);
+    await vi.waitFor(() => expect(cb.onToolRun).toHaveBeenCalledTimes(1));
+    session.reset();
+    expect(session.running).toBe(false);
+    await session.runTurn('Frage von B', { backendUrl: '', getContext: async () => '# ctx', executeTool: async () => 'unused' }, callbacks());
+    finish('Daten von A');
+    await pending;
+    expect(cb.onToolRun).toHaveBeenCalledTimes(1);
+    expect(captured.at(-1)!.request.messages).toEqual([{ role: 'user', content: 'Frage von B' }]);
+    expect(JSON.stringify(session.messages)).not.toContain('von A');
+  });
+
+  it('retries the question even if reading the dashboard context failed', async () => {
+    captured.length = 0;
+    const session = new ChatSession();
+    const cb = callbacks();
+    await session.runTurn('Frage', { backendUrl: '', getContext: async () => { throw new Error('Kontext nicht lesbar'); }, executeTool: async () => 'unused' }, cb);
+    expect(cb.onError).toHaveBeenCalledWith('Kontext nicht lesbar', true);
+    await session.runTurn(null, { backendUrl: '', getContext: async () => '# ctx', executeTool: async () => 'unused' }, callbacks());
+    expect(captured[0]!.request.messages).toEqual([{ role: 'user', content: 'Frage' }]);
+  });
+});
+
+describe('ChatSession within the server limits', () => {
+  const MAX_BODY_BYTES = 1024 * 1024;
+  const bodyBytes = (request: unknown) => new TextEncoder().encode(JSON.stringify(request)).length;
+
+  async function investigate(perRound: number, result: string, context = '# ctx') {
+    toolLoopActive = true;
+    callsPerRound = perRound;
+    captured.length = 0;
+    const cb = callbacks();
+    try {
+      await new ChatSession().runTurn('Warum?', { backendUrl: '', mode: 'investigate-estate', maxToolRounds: 50, getContext: async () => context, executeTool: async () => result }, cb);
+    } finally {
+      toolLoopActive = false;
+      callsPerRound = 1;
+    }
+    for (const { request } of captured) {
+      expect(chatRequestSchema.safeParse(request).success).toBe(true);
+      expect(bodyBytes(request)).toBeLessThanOrEqual(MAX_BODY_BYTES);
+      expect(unansweredCalls(request.messages as History)).toEqual([]);
+    }
+    expect(cb.onNotice).toHaveBeenCalledTimes(1);
+    expect(cb.onNotice).toHaveBeenCalledWith(t('app.chat.toolBudgetReachedInvestigate'));
+    expect(cb.onAssistantFinal).toHaveBeenLastCalledWith('Fazit');
+    expect(cb.onDone).toHaveBeenCalled();
+    return captured.map(({ request }) => request);
+  }
+
+  it('concludes before the message limit is reached (3 and 16 parallel calls)', async () => {
+    for (const perRound of [3, 16]) {
+      const requests = await investigate(perRound, 'ok');
+      const last = requests.at(-1)!;
+      expect(last.toolChoice).toBe('none');
+      expect((last.messages as unknown[]).length).toBeGreaterThan(MAX_MESSAGES - 2 * 17);
+    }
+  });
+
+  it('stays below the body limit including the context by shortening older results', async () => {
+    // Drei Bytes je Zeichen: 20.000 Zeichen je Ergebnis sind 60 KB im Body.
+    const requests = await investigate(2, '数'.repeat(20_000), '数'.repeat(24_000));
+    // Die Größe allein beendet die Untersuchung nicht vorzeitig.
+    expect(requests).toHaveLength(51);
+    const tools = (requests.at(-1)!.messages as History).filter((m) => m.role === 'tool');
+    expect(tools[0]!.content.length).toBeLessThan(1_000);
+    expect(tools.at(-1)!.content).toHaveLength(20_000);
+  });
+});
+
+describe('ChatSession.runTurn — leere Antwort', () => {
+  it('reports it as a retryable error when the model ignores toolChoice "none", and keeps the history valid', async () => {
+    captured.length = 0;
+    toolLoopActive = true;
+    ignoresToolChoice = true;
+    try {
+      const session = new ChatSession();
+      const cb = callbacks();
+      await session.runTurn('Warum?', { backendUrl: '', maxToolRounds: 1, getContext: async () => '# ctx', executeTool: async () => 'ok' }, cb);
+      expect(cb.onError).toHaveBeenCalledWith(t('app.chat.emptyAnswer'), true);
+      expect(cb.onDone).not.toHaveBeenCalled();
+      const history = session.messages as History;
+      expect(history.at(-1)?.role).toBe('tool');
+      expect(unansweredCalls(history)).toEqual([]);
+    } finally {
+      toolLoopActive = false;
+      ignoresToolChoice = false;
     }
   });
 });

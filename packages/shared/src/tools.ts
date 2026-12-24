@@ -115,7 +115,7 @@ const worksheetParam = {
   description: 'Exact name of the worksheet as shown in the dashboard.',
 };
 
-/** Halboffener Zeitraum (from <= Datum < to) für compare_periods — Datumsparsing ist tolerant (ISO, YYYY-MM-DD). */
+/** Halboffener Zeitraum (from <= Datum < to) für compare_periods — Datumsparsing ist tolerant (ISO, YYYY-MM-DD; ohne Zeitzone gilt UTC wie bei den Tableau-Werten). */
 const periodParam = {
   type: 'object',
   properties: {
@@ -155,7 +155,7 @@ export const toolDefinitions: ToolDefinition[] = [
     function: {
       name: 'get_worksheet_summary_data',
       description:
-        'Read the aggregated summary data of one worksheet as a markdown table (the data as currently visible to the user, with all active filters applied). Rows are truncated to maxRows; the footer states the total row count. Use the columns parameter to project only the fields you need.',
+        'Read the aggregated summary data of one worksheet as a markdown table (the data as currently visible to the user, with all active filters applied). Rows are truncated to maxRows; a line above the table states the total row count. Use the columns parameter to project only the fields you need.',
       parameters: {
         type: 'object',
         properties: {
@@ -244,7 +244,7 @@ export const toolDefinitions: ToolDefinition[] = [
     function: {
       name: 'aggregate_summary_data',
       description:
-        'Group and aggregate the FULL summary data of a worksheet (all reader pages, not just the first) by up to 3 dimensions, computing sum/avg/min/max/count for up to 4 measures. Use this for drilldowns and comparisons the default aggregated view cannot answer directly — no full-data permission required. Groups are sorted descending by the first measure and truncated to maxRows; the footer states the total group and source row counts.',
+        'Group and aggregate the FULL summary data of a worksheet (all reader pages, not just the first) by up to 3 dimensions, computing sum/avg/min/max/count for up to 4 measures. Use this for drilldowns and comparisons the default aggregated view cannot answer directly — no full-data permission required. Groups are sorted descending by the first measure and truncated to maxRows; a line above the table states the total group and source row counts.',
       parameters: {
         type: 'object',
         properties: {
@@ -296,7 +296,7 @@ export const toolDefinitions: ToolDefinition[] = [
     function: {
       name: 'breakdown_by',
       description:
-        'Break down a measure of a worksheet by one dimension: group by the dimension, aggregate the measure (default sum), sort groups descending by value, collapse the smallest groups beyond maxGroups into a single "Übrige (N)" row, and report each group\'s share of the total plus how much the top 3 groups explain. Use this for drilldown/"why" questions about which values of a dimension drive a number.',
+        'Break down a measure of a worksheet by one dimension: group by the dimension, aggregate the measure (default sum), sort groups descending by value, collapse the smallest groups beyond maxGroups into a single "Übrige (N)" row, and report each group\'s share of the total plus how much the top 3 groups explain (no shares for avg, since averages do not add up). Use this for drilldown/"why" questions about which values of a dimension drive a number.',
       parameters: {
         type: 'object',
         properties: {

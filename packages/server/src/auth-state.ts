@@ -9,10 +9,11 @@ import {
   type LicenseStatus,
   type TelemetryStore,
 } from '@openvizpilot/ee/server';
-import { isSecureIssuerUrl, type AuthMode, type AuthSettings, type OidcSettings } from '@openvizpilot/shared';
+import { isSecureIssuerUrl, type AuthMode, type OidcSettings } from '@openvizpilot/shared';
 import type { AppConfig } from './env';
 import type { Logger } from './logger';
-import type { MemoryStore } from './memory/store';
+import type { MemoryStore, StoredAuthSettings } from './memory/store';
+import { decryptSecret } from './secret-box';
 
 /**
  * Effektiver Anmelde-Zustand der Middleware — zur Laufzeit aus zwei Quellen:
@@ -41,6 +42,13 @@ export interface AuthState {
   /** Woher der Modus stammt: Admin-UI (DB) oder Env. */
   source: 'db' | 'env';
   oidc: OidcClient | null;
+  /**
+   * Nur gesetzt, wenn Single Sign-On ALLEIN an der Lizenz scheitert (sonst betriebsbereit, `oidc`
+   * bleibt null). Damit läuft ausschließlich die Anmeldung und das Einsehen und Löschen der eigenen
+   * Fakten weiter (app.ts, routes/auth.ts) — dieses Recht hängt nie an einem Lizenzschlüssel.
+   * Nie für andere Zugriffe verwenden.
+   */
+  ownFactsOidc: OidcClient | null;
   oidcSettings: OidcSettings | null;
   /** Effektive Lizenz (Signatur UND Lease-Zustand) — jede Feature-Prüfung läuft hierüber. */
   license: LicenseStatus;
@@ -76,6 +84,20 @@ const CACHE_TTL_MS = 15_000;
 export const LEASE_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
+ * Client-Secret einer gespeicherten OIDC-Konfiguration: verschlüsselt oder (Altbestand) im Klartext.
+ * `unreadable` = verschlüsselt vorhanden, aber nicht zu entschlüsseln — das ist NICHT „kein Secret“
+ * und darf nie still durch das Env-Secret ersetzt werden.
+ */
+export function readStoredClientSecret(oidc: StoredAuthSettings['oidc']): { clientSecret: string | undefined; unreadable: boolean } {
+  if (!oidc?.clientSecretEncrypted) return { clientSecret: oidc?.clientSecret, unreadable: false };
+  try {
+    return { clientSecret: decryptSecret(oidc.clientSecretEncrypted), unreadable: false };
+  } catch {
+    return { clientSecret: undefined, unreadable: true };
+  }
+}
+
+/**
  * Lease-Zustand aus Lizenz und gespeichertem Lease-Datensatz — reine Funktion,
  * `now` injizierbar. Ohne Telemetrie-Store (keine Datenbank) gibt es keine
  * Installations-ID und damit keine Aktivierung: `pending`, Core-Funktionen.
@@ -101,6 +123,8 @@ export function resolveLeaseState(input: {
       ? verifyLease(record.leaseToken, {
           installationId: input.installationId,
           licenseId: input.license.license.licenseId,
+          environment: input.environment,
+          deactivatedAt: record.deactivatedAt,
           keys: input.leaseTrustedKeys,
           now: input.now,
         })
@@ -134,6 +158,9 @@ export function resolveLeaseState(input: {
   if (serverState === 'deactivated') {
     return { ...base, state: 'pending', serverState, message: 'Installation stillgelegt — erneute Aktivierung über „Jetzt aktualisieren“.' };
   }
+  if (lease?.status === 'invalid') {
+    return { ...base, state: 'pending', serverState, message: `Gespeicherte Lease nicht verwendbar: ${lease.reason}.` };
+  }
   return { ...base, state: 'pending', serverState, message: 'Noch nicht aktiviert — Enterprise-Funktionen erst nach der ersten Aktivierung (Heartbeat an werkworks.de oder Offline-Lease).' };
 }
 
@@ -147,6 +174,8 @@ export function createAuthStateProvider(
 ): AuthStateProvider {
   let cached: { state: AuthState; at: number } | null = null;
   let inflight: Promise<AuthState> | null = null;
+  /** Zuletzt gelesene Aktivierung — überbrückt einen Lesefehler; Ablauf und Karenz werden trotzdem neu berechnet. */
+  let lastLease: { record: LeaseRecord; installationId: string } | null = null;
   let oidcCache: { key: string; client: OidcClient } | null = null;
 
   const oidcClientFor = (settings: OidcSettings): OidcClient => {
@@ -178,17 +207,21 @@ export function createAuthStateProvider(
    * In der Admin-UI gespeichertes OIDC ohne eigenes Secret bekommt OVP_OIDC_CLIENT_SECRET (so
    * empfiehlt es die Admin-UI für Vault-Deployments). Zeigt die Env dagegen auf einen anderen
    * Issuer oder Client, bleibt das Secret draußen — sonst ginge es an einen fremden
-   * Token-Endpunkt. Ein im Admin gespeichertes Secret hat immer Vorrang.
+   * Token-Endpunkt. Ein im Admin gespeichertes Secret hat immer Vorrang, auch wenn es sich nicht
+   * entschlüsseln lässt (dann bleibt SSO gesperrt, siehe compute).
    */
-  const withEnvSecret = (stored: OidcSettings): OidcSettings => {
-    if (stored.clientSecret || !config.oidcClientSecretEnv) return stored;
+  const storedOidc = ({ clientSecretEncrypted, ...stored }: NonNullable<StoredAuthSettings['oidc']>): { settings: OidcSettings; secretUnreadable: boolean } => {
+    const { clientSecret, unreadable } = readStoredClientSecret({ ...stored, clientSecretEncrypted });
+    const settings: OidcSettings = { ...stored, clientSecret };
+    if (clientSecret || unreadable || !config.oidcClientSecretEnv) return { settings, secretUnreadable: unreadable };
     const env = config.oidc;
-    if (env && (env.issuer !== stored.issuer.replace(/\/$/, '') || env.clientId !== stored.clientId)) return stored;
-    return { ...stored, clientSecret: config.oidcClientSecretEnv };
+    if (env && (env.issuer !== stored.issuer.replace(/\/$/, '') || env.clientId !== stored.clientId)) return { settings, secretUnreadable: false };
+    return { settings: { ...stored, clientSecret: config.oidcClientSecretEnv }, secretUnreadable: false };
   };
 
   const compute = async (): Promise<AuthState> => {
-    let settings: AuthSettings | null = null;
+    const gen = generation;
+    let settings: StoredAuthSettings | null = null;
     if (store) {
       try {
         settings = await store.getAuthSettings();
@@ -202,13 +235,14 @@ export function createAuthStateProvider(
           mode: config.authMode,
           source: 'env',
           oidc: null,
+          ownFactsOidc: null,
           oidcSettings: null,
           license: { status: 'none' },
           verifiedLicense: { status: 'none' },
           licenseToken: null,
           lease: { state: 'pending', offline: false, leaseUntil: null, graceUntil: null, serverState: 'none', message: null, environment: config.environment, installationId: null },
           publicUrl: config.publicUrl,
-          blockedReason: 'Anmelde-Einstellungen nicht lesbar (Datenbank nicht erreichbar) — Zugriff vorübergehend gesperrt.',
+          blockedReason: 'Anmelde-Einstellungen nicht lesbar (Datenbank nicht erreichbar oder gespeicherter Stand ungültig) — Zugriff gesperrt.',
         };
       }
     }
@@ -223,14 +257,19 @@ export function createAuthStateProvider(
         ? verifyLicense(licenseToken, config.licenseTrustedKeys, now())
         : { status: 'none' };
 
-    // Aktivierung: Lease-Datensatz lesen (Fehler = Karenz, nie ein Startabbruch).
+    // Aktivierung: Lease-Datensatz lesen. Ein Lesefehler schaltet eine aktive Installation nicht ab
+    // (letzter bekannter Datensatz); ohne einen solchen bleibt sie bis zum nächsten Lesen gesperrt.
     let record: LeaseRecord | null = null;
     let installationId: string | null = null;
+    let leaseUnreadable = false;
     if (telemetry && verifiedLicense.status === 'valid') {
       try {
         [record, installationId] = await Promise.all([telemetry.getLease(), telemetry.getInstallationId()]);
+        if (gen === generation) lastLease = { record, installationId };
       } catch (err) {
         logger.error('lease state unavailable', { name: err instanceof Error ? err.name : 'unknown' });
+        if (gen === generation && lastLease) ({ record, installationId } = lastLease);
+        else leaseUnreadable = true;
       }
     }
     const lease = resolveLeaseState({
@@ -241,6 +280,7 @@ export function createAuthStateProvider(
       leaseTrustedKeys: config.leaseTrustedKeys,
       now: now(),
     });
+    if (leaseUnreadable) lease.message = 'Aktivierungszustand nicht lesbar (Datenbank nicht erreichbar).';
     const license: LicenseStatus =
       verifiedLicense.status === 'valid' && lease.state !== 'active' && lease.state !== 'grace'
         ? {
@@ -251,36 +291,47 @@ export function createAuthStateProvider(
                 ? `Installation blockiert: ${lease.message ?? 'Aktivierungslimit der Lizenz erreicht'} — Installation übertragen oder alte stilllegen.`
                 : lease.state === 'expired'
                   ? `Aktivierung abgelaufen — ${lease.message ?? 'Lease seit über 30 Tagen nicht erneuert.'}`
-                  : `Installation noch nicht aktiviert — ${lease.message ?? 'erster Heartbeat oder Offline-Lease ausstehend.'}`,
+                  : leaseUnreadable
+                    ? `${lease.message} Enterprise-Funktionen sind vorübergehend gesperrt.`
+                    : `Installation noch nicht aktiviert — ${lease.message ?? 'erster Heartbeat oder Offline-Lease ausstehend.'}`,
           }
         : verifiedLicense;
 
     const mode: AuthMode = settings?.mode ?? config.authMode;
-    const oidcSettings = settings?.oidc ? withEnvSecret(settings.oidc) : envOidc();
+    const stored = settings?.oidc ? storedOidc(settings.oidc) : null;
+    const oidcSettings = stored ? stored.settings : envOidc();
     const publicUrl = settings?.publicUrl?.replace(/\/$/, '') ?? config.publicUrl;
     let blockedReason: string | null = null;
     let oidc: OidcClient | null = null;
+    let ownFactsOidc: OidcClient | null = null;
     if (mode === 'oidc') {
-      if (!hasFeature(license, 'sso')) {
+      let client: OidcClient | null = null;
+      if (!oidcSettings) {
+        blockedReason = 'Single Sign-On ist nicht konfiguriert (Issuer und Client-ID fehlen).';
+      } else if (!isSecureIssuerUrl(oidcSettings.issuer)) {
+        // Discovery, JWKS und Token-Aufruf (Client-Secret) nie über Klartext-HTTP.
+        blockedReason = 'Der OIDC-Issuer muss https:// verwenden (http nur für localhost) — Single Sign-On ist deaktiviert.';
+      } else if (stored?.secretUnreadable) {
+        blockedReason = 'Das gespeicherte Client-Secret ist nicht entschlüsselbar — OVP_SECRET_KEY prüfen oder das Secret in der Admin-UI unter „Anmeldung“ neu eingeben. Single Sign-On ist deaktiviert.';
+      } else if (!publicUrl) {
+        // Die Redirect-URI darf nie aus dem Host-Header des Requests entstehen.
+        blockedReason = 'Single Sign-On braucht die öffentliche URL der Middleware (Admin-UI oder OVP_PUBLIC_URL).';
+      } else {
+        client = oidcClientFor(oidcSettings);
+      }
+      if (hasFeature(license, 'sso')) {
+        oidc = client;
+      } else {
+        ownFactsOidc = client;
         blockedReason =
           license.status === 'expired'
             ? 'Enterprise-Lizenz abgelaufen — Single Sign-On ist deaktiviert.'
             : license.status === 'inactive'
               ? `${license.reason} Single Sign-On ist deaktiviert.`
               : 'Keine gültige Enterprise-Lizenz mit Feature „sso“ — Single Sign-On ist deaktiviert.';
-      } else if (!oidcSettings) {
-        blockedReason = 'Single Sign-On ist nicht konfiguriert (Issuer und Client-ID fehlen).';
-      } else if (!isSecureIssuerUrl(oidcSettings.issuer)) {
-        // Discovery, JWKS und Token-Aufruf (Client-Secret) nie über Klartext-HTTP.
-        blockedReason = 'Der OIDC-Issuer muss https:// verwenden (http nur für localhost) — Single Sign-On ist deaktiviert.';
-      } else if (!publicUrl) {
-        // Die Redirect-URI darf nie aus dem Host-Header des Requests entstehen.
-        blockedReason = 'Single Sign-On braucht die öffentliche URL der Middleware (Admin-UI oder OVP_PUBLIC_URL).';
-      } else {
-        oidc = oidcClientFor(oidcSettings);
       }
     }
-    return { mode, source: settings ? 'db' : 'env', oidc, oidcSettings, license, verifiedLicense, licenseToken, lease, publicUrl, blockedReason };
+    return { mode, source: settings ? 'db' : 'env', oidc, ownFactsOidc, oidcSettings, license, verifiedLicense, licenseToken, lease, publicUrl, blockedReason };
   };
 
   // Generation: `invalidate()` verwirft auch eine laufende Berechnung — sonst
@@ -306,6 +357,7 @@ export function createAuthStateProvider(
     },
     invalidate(): void {
       cached = null;
+      lastLease = null;
       inflight = null;
       generation += 1;
     },

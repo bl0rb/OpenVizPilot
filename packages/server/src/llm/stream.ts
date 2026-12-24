@@ -77,13 +77,18 @@ export function extractErrorMessage(error: unknown): string {
  *   als EIN Event geliefert (kapselt LiteLLM-Fragmentierungs-Randfälle).
  * - LiteLLM meldet Upstream-Fehler nach Stream-Beginn als Chunks mit
  *   error-Property statt als HTTP-Status — die werden hier erkannt.
+ * - Endet der Strom ohne finish_reason und ohne Tool-Calls, gilt er als abgerissen: Das SDK
+ *   verrät nicht, ob ein [DONE] kam, ein sauberes Verbindungsende sieht genauso aus.
+ * - Bricht der Client ab (signal), beendet das SDK die Iteration OHNE Exception; dann wird
+ *   weder ein Abschluss noch ein Fehler gemeldet.
  */
 export async function pipeChatStream(
   stream: AsyncIterable<ChatStreamChunk>,
   handlers: StreamHandlers,
+  signal?: AbortSignal,
 ): Promise<void> {
   const accumulator = new ToolCallAccumulator();
-  let finishReason: FinishReason = 'unknown';
+  let finishReason: FinishReason | null = null;
   let usage: DoneEventData['usage'];
 
   try {
@@ -116,6 +121,7 @@ export async function pipeChatStream(
       }
     }
   } catch (err) {
+    if (signal?.aborted) return;
     await handlers.onError({
       message: extractErrorMessage(err),
       source: 'upstream',
@@ -123,6 +129,7 @@ export async function pipeChatStream(
     });
     return;
   }
+  if (signal?.aborted) return;
 
   if (accumulator.size > 0) {
     const result = accumulator.finish();
@@ -132,6 +139,14 @@ export async function pipeChatStream(
     }
     await handlers.onToolCalls(result.toolCalls);
     finishReason = 'tool_calls';
+  }
+  if (finishReason === null) {
+    await handlers.onError({
+      message: 'LLM-Stream endete ohne finish_reason',
+      source: 'upstream',
+      retryable: true,
+    });
+    return;
   }
 
   await handlers.onDone({ finishReason, usage });

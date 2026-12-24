@@ -1,6 +1,8 @@
 import {
   MAX_MESSAGES,
   MAX_MESSAGE_CHARS,
+  MAX_TOOL_ARG_CHARS,
+  MAX_TOOL_CALLS_PER_TURN,
   extractSuggestions,
   t,
   type ChatMessage,
@@ -29,6 +31,18 @@ export const MAX_TOOL_ROUNDS = TOOL_ROUNDS_BY_MODE.ask;
 
 /** Grobes Zeichen-Budget für die mitgesendete Historie (~15–20k Tokens). */
 const MAX_HISTORY_CHARS = 60_000;
+
+/** Obergrenze je Request in Bytes — knapp unter dem Body-Limit der Middleware (1 MiB). */
+const MAX_REQUEST_BYTES = 1_000_000;
+
+/** So viel bleibt von einem älteren Tool-Ergebnis, wenn der Request sonst zu groß würde. */
+const SHORTENED_RESULT_CHARS = 400;
+
+/**
+ * Platz, den eine weitere Tool-Runde schlimmstenfalls dauerhaft belegt (Text und
+ * Argumente sind nicht kürzbar, Tool-Ergebnisse schon); bis zu 3 Bytes je Zeichen.
+ */
+const TOOL_ROUND_RESERVE_BYTES = 3 * (MAX_MESSAGE_CHARS + MAX_TOOL_CALLS_PER_TURN * (MAX_TOOL_ARG_CHARS + 2 * SHORTENED_RESULT_CHARS));
 
 export interface ToolRunInfo {
   id: string;
@@ -89,12 +103,26 @@ export interface AgentDeps {
  * - Message-Inhalte werden auf die Server-Schema-Limits gekappt.
  */
 export class ChatSession {
-  readonly messages: ChatMessage[] = [];
+  messages: ChatMessage[] = [];
   private abortController: AbortController | null = null;
   running = false;
 
-  stop(): void {
+  /** Bricht den laufenden Turn ab; true nur, wenn wirklich einer lief und noch nicht abgebrochen war. */
+  stop(): boolean {
+    const active = this.running && this.abortController?.signal.aborted === false;
     this.abortController?.abort();
+    return active;
+  }
+
+  /**
+   * Verwirft die Unterhaltung (Abmelden, andere Person). Ein noch auslaufender
+   * Turn hält das alte Array und kann die neue Historie nicht mehr verändern.
+   */
+  reset(): void {
+    this.stop();
+    this.messages = [];
+    this.running = false;
+    this.abortController = null;
   }
 
   /**
@@ -108,17 +136,46 @@ export class ChatSession {
     const abort = new AbortController();
     this.abortController = abort;
     this.running = true;
+    const messages = this.messages;
 
     try {
+      // Vor dem ersten await: Scheitert der Kontext oder bricht der Turn dort ab,
+      // braucht "Erneut versuchen" die Frage bereits in der Historie.
+      if (userText !== null) {
+        messages.push({ role: 'user', content: userText.slice(0, MAX_MESSAGE_CHARS) });
+      }
       const context = await deps.getContext();
       if (abort.signal.aborted) return;
-      if (userText !== null) {
-        this.messages.push({ role: 'user', content: userText.slice(0, MAX_MESSAGE_CHARS) });
-      }
 
       let toolChoice: 'auto' | 'none' = 'auto';
       const maxRounds = deps.maxToolRounds ?? TOOL_ROUNDS_BY_MODE[deps.mode ?? 'ask'];
+      const budgetNotice = () =>
+        cb.onNotice(
+          deps.mode === 'investigate' || deps.mode === 'investigate-estate'
+            ? t('app.chat.toolBudgetReachedInvestigate')
+            : t('app.chat.toolBudgetReached'),
+        );
       for (let round = 1; ; round++) {
+        const base = {
+          model: deps.model,
+          context,
+          userId: deps.userId,
+          authorContext: deps.authorContext,
+          answerFocus: deps.answerFocus,
+          dashboardKey: deps.dashboardKey,
+          registrationKey: deps.registrationKey,
+          mode: deps.mode,
+          // Nur beim Retry nach Fehler (userText === null) — sonst zählte
+          // die Statistik dieselbe Frage doppelt.
+          ...(userText === null && round === 1 ? { retry: true } : {}),
+        };
+        // 100 Bytes für toolChoice und die Klammerung der Nachrichten.
+        const messageBytes = MAX_REQUEST_BYTES - jsonBytes(base) - 100;
+        if (toolChoice === 'auto' && !hasRoomForToolRound(messages, messageBytes)) {
+          // Rechtzeitig abschließen: Über den Server-Limits scheiterte auch jeder Retry.
+          toolChoice = 'none';
+          budgetNotice();
+        }
         cb.onRoundStart();
         let assistantText = '';
         let toolCalls: ToolCall[] | null = null;
@@ -127,21 +184,12 @@ export class ChatSession {
 
         try {
           const request = {
-            model: deps.model,
-            context,
-            messages: trimHistory(this.messages),
+            ...base,
+            messages: shortenToolResults(trimHistory(messages), messageBytes),
             toolChoice,
-            userId: deps.userId,
-            authorContext: deps.authorContext,
-            answerFocus: deps.answerFocus,
-            dashboardKey: deps.dashboardKey,
-            registrationKey: deps.registrationKey,
-            mode: deps.mode,
-            // Nur beim Retry nach Fehler (userText === null) — sonst zählte
-            // die Statistik dieselbe Frage doppelt.
-            ...(userText === null && round === 1 ? { retry: true } : {}),
           };
           for await (const ev of streamChat(deps.backendUrl, request, abort.signal, deps.apiToken)) {
+            if (abort.signal.aborted) return;
             switch (ev.event) {
               case 'delta':
                 assistantText += ev.data.content;
@@ -171,7 +219,7 @@ export class ChatSession {
         if (!doneData && !toolCalls) {
           // Stream endete ohne done/error (abgerissene Verbindung, kein SSE):
           // Teilantwort NICHT als vollständig committen.
-          cb.onError('Die Verbindung wurde unterbrochen — es kam keine vollständige Antwort an.', true);
+          cb.onError(t('app.chat.connectionLost'), true);
           return;
         }
 
@@ -180,7 +228,7 @@ export class ChatSession {
           // Inhalt und bleibt aus Historie und Anzeige draußen (Chips gibt es
           // nur am Turn-Ende).
           const { text: roundText } = extractSuggestions(assistantText);
-          this.messages.push({
+          messages.push({
             role: 'assistant',
             content: roundText.slice(0, MAX_MESSAGE_CHARS),
             tool_calls: toolCalls,
@@ -191,7 +239,7 @@ export class ChatSession {
             let content: string;
             if (abort.signal.aborted) {
               // Paar trotzdem vervollständigen — sonst ist die Historie invalide.
-              content = 'Tool-Ausführung durch den Benutzer abgebrochen.';
+              content = TOOL_ABORTED_RESULT;
             } else {
               cb.onToolRun({
                 id: call.id,
@@ -199,7 +247,16 @@ export class ChatSession {
                 argsJson: call.function.arguments,
                 status: 'running',
               });
-              content = await deps.executeTool(call, external?.[call.id], abort.signal);
+              try {
+                content = await deps.executeTool(call, external?.[call.id], abort.signal);
+              } catch (err) {
+                // Auch ein geworfener Abbruch oder Fehler braucht ein Ergebnis zur call-id.
+                content = abort.signal.aborted
+                  ? TOOL_ABORTED_RESULT
+                  : `Fehler bei der Tool-Ausführung: ${err instanceof Error ? err.message : String(err)}`.slice(0, MAX_MESSAGE_CHARS);
+              }
+              // Unterhaltung inzwischen verworfen: nichts mehr anzeigen.
+              if (this.messages !== messages) return;
               cb.onToolRun({
                 id: call.id,
                 name: call.function.name,
@@ -209,16 +266,12 @@ export class ChatSession {
                 resultPreview: call.function.name === 'propose_watch_rule' ? content : content.slice(0, 1500),
               });
             }
-            this.messages.push({ role: 'tool', tool_call_id: call.id, content });
+            messages.push({ role: 'tool', tool_call_id: call.id, content });
           }
           if (abort.signal.aborted) return;
           if (round >= maxRounds) {
             toolChoice = 'none';
-            cb.onNotice(
-              deps.mode === 'investigate' || deps.mode === 'investigate-estate'
-                ? t('app.chat.toolBudgetReachedInvestigate')
-                : t('app.chat.toolBudgetReached'),
-            );
+            budgetNotice();
           }
           continue;
         }
@@ -226,7 +279,12 @@ export class ChatSession {
         {
           // Suggestions-Block ist Meta-Inhalt: aus Anzeige UND Historie entfernen.
           const { text: finalText, suggestions } = extractSuggestions(assistantText);
-          this.messages.push({ role: 'assistant', content: finalText.slice(0, MAX_MESSAGE_CHARS) });
+          // z. B. wenn ein Provider toolChoice "none" ignoriert und statt Text wieder Tool-Calls liefert.
+          if (!finalText.trim() && !suggestions) {
+            cb.onError(t('app.chat.emptyAnswer'), true);
+            return;
+          }
+          messages.push({ role: 'assistant', content: finalText.slice(0, MAX_MESSAGE_CHARS) });
           cb.onAssistantFinal(finalText);
           if (suggestions) {
             cb.onSuggestions(suggestions);
@@ -236,7 +294,7 @@ export class ChatSession {
         return;
       }
     } catch (err) {
-      // Fängt auch Rejections aus getContext()/executeTool() — nie unhandled.
+      // Fängt auch Rejections aus getContext() — nie unhandled.
       if (!abort.signal.aborted) {
         cb.onError(err instanceof Error ? err.message : String(err), true);
       }
@@ -249,6 +307,44 @@ export class ChatSession {
       }
     }
   }
+}
+
+const TOOL_ABORTED_RESULT = 'Tool-Ausführung durch den Benutzer abgebrochen.';
+
+function jsonBytes(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).length;
+}
+
+/**
+ * Kürzt Tool-Ergebnisse von den ältesten an, bis die Nachrichten in maxBytes
+ * passen. Die Nachrichten selbst bleiben alle stehen, sonst fehlte einer
+ * call-id ihr Ergebnis. Betrifft nur die Kopie für den Request.
+ */
+export function shortenToolResults(messages: ChatMessage[], maxBytes: number): ChatMessage[] {
+  const result = [...messages];
+  let bytes = jsonBytes(result);
+  for (let i = 0; i < result.length && bytes > maxBytes; i++) {
+    const m = result[i]!;
+    if (m.role !== 'tool' || m.content.length <= 2 * SHORTENED_RESULT_CHARS) continue;
+    const short: ChatMessage = {
+      ...m,
+      content: `${m.content.slice(0, SHORTENED_RESULT_CHARS)}\n[Älteres Tool-Ergebnis gekürzt — bei Bedarf erneut abfragen.]`,
+    };
+    bytes -= jsonBytes(m) - jsonBytes(short);
+    result[i] = short;
+  }
+  return result;
+}
+
+/** Ob nach einer weiteren vollen Tool-Runde Nachrichtenzahl und Größe des aktuellen Turns noch unter den Server-Limits lägen. */
+function hasRoomForToolRound(messages: ChatMessage[], maxBytes: number): boolean {
+  let start = messages.length - 1;
+  while (start > 0 && messages[start]?.role !== 'user') start--;
+  const turn = messages.slice(Math.max(start, 0));
+  return (
+    turn.length + 1 + MAX_TOOL_CALLS_PER_TURN <= MAX_MESSAGES &&
+    jsonBytes(shortenToolResults(turn, 0)) + TOOL_ROUND_RESERVE_BYTES <= maxBytes
+  );
 }
 
 /**

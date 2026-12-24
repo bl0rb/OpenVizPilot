@@ -11,7 +11,7 @@ Ingress:  deaktiviert — Erreichbarkeit z. B. per Port-Forward testen:
 
 Checks:
   curl https://<host>/healthz
-  curl https://<host>/api/models
+  curl https://<host>/api/session
 
 {{- if and .Values.memory.enabled (eq .Values.memory.database.mode "cnpg") }}
 
@@ -20,8 +20,10 @@ User-Memory: CloudNativePG-Cluster "{{ include "openvizpilot.dbClusterName" . }}
 {{- end }}
 {{- if and (not (or .Values.app.authTokenSecret.existingSecret .Values.app.authToken)) (not (has .Values.auth.mode (list "local" "oidc"))) }}
 
-WARNUNG: Kein OVP_API_AUTH_TOKEN gesetzt — /api/* ist unauthentifiziert.
-Zugriff per NetworkPolicy/Ingress auf die Tableau-Nutzer beschränken
+HINWEIS: Kein Anmeldemodus gesetzt (auth.mode). Chat und Tableau API bleiben
+gesperrt, bis in der Admin-UI Benutzerkonten oder Single Sign-On eingerichtet und
+Personen freigegeben sind. Bis dahin sind die übrigen /api/*-Routen ohne Anmeldung
+erreichbar: Zugriff per NetworkPolicy/Ingress auf die Tableau-Nutzer beschränken
 (siehe docs/admin-deployment.md im Repo).
 {{- end }}
 

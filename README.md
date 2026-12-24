@@ -27,7 +27,7 @@ For dashboard users
 - Personal context: an author-managed glossary for everyone; with an Enterprise license also user memory (name/preferences, visible and deletable by the user) and saved queries — answer-focus onboarding plus up to 5 standard questions per dashboard.
 - Slash commands: German and English prompt playbooks (for example `/summary` and `/compare`) with a picker menu in the chat.
 
-For administrators (`/admin` — the first visitor sets the admin password on first access, in a PaddleDoc-style flow; a static `OVP_ADMIN_TOKEN` also works; that initial admin can grant the **Admin** role to user accounts or SSO identities, which then sign in to `/admin` with their own account but cannot grant the role themselves)
+For administrators (`/admin` — the first visitor sets the admin password on first access, in a PaddleDoc-style flow; a static `OVP_ADMIN_TOKEN` also works; that initial admin can grant the **Admin** role to user accounts or SSO identities, which then sign in to `/admin` with their own account and can grant the role to others; they just cannot revoke their own)
 
 - Extension manifest download: enter the public HTTPS URL, get the ready-made `openvizpilot.trex`; the extension then talks to the origin it was loaded from, and nothing else has to be configured.
 - Model catalog: look up the models your endpoint offers and map them to friendly display names shown in the extension; the catalog is enforced on the chat endpoint.
@@ -108,7 +108,7 @@ Settings panel. Backend URL (empty = same origin, the recommended production set
 
 `memory`, `savedQueries` and `actions` are Enterprise features and live in [`ee/`](ee/) (`actions` gates the
 prompt section and client-side rendering in the core; see [`packages/server/src/system-prompt.ts`](packages/server/src/system-prompt.ts)).
-Without a license the core runs unchanged, only without personalization and action chips: nothing is extracted, the answer focus is ignored, `/api/memory/prefs` returns `402 license_required`, the model is never told the action syntax and a chip never appears or executes. Reading and deleting already stored facts stays available regardless of the license (`GET`/`DELETE /api/memory`), so the rights of access and erasure never depend on a license key — and the settings panel keeps showing existing facts with their delete button.
+Without a license the core runs unchanged, only without personalization and action chips: nothing is extracted, the answer focus is ignored, `/api/memory/prefs` returns `402 license_required`, the model is never told the action syntax and a chip never appears or executes. With the Enterprise image, reading and deleting already stored facts stays available regardless of the license (`GET`/`DELETE /api/memory`; the AI chat approval is still required), so the rights of access and erasure never depend on a license key — and the settings panel keeps showing existing facts with their delete button.
 
 Both need a user identity from Tableau (`uniqueUserId`, Extensions API 1.11), so they require Tableau 2023.2 or newer — on older versions the extension still runs, and the settings panel explains why the personal sections are missing instead of hiding them silently.
 
@@ -150,7 +150,7 @@ cp .env.example .env   # set OVP_LLM_BASE_URL, OVP_LLM_API_KEY, OVP_DEFAULT_MODE
 
 Testing with Tableau Desktop: run `npm run dev`, open a dashboard in Tableau, drag an “Extension” object onto the dashboard and pick [packages/extension/public/openvizpilot.dev.trex](packages/extension/public/openvizpilot.dev.trex) — this one points at the Vite dev server. (The manifest from the admin UI points at the middleware, which only serves the extension in production.) Debugging: start Tableau Desktop with `--remote-debugging-port=8696` and open Chrome at `http://localhost:8696`.
 
-Testing without Tableau: run `npm run dev:demo` and open http://localhost:5173 — questions containing “Filter” or “Revenue” trigger tool calls in the mock LLM.
+Testing without Tableau: run `npm run dev:demo`, create a local account with **AI chat** approval at http://localhost:3000/admin, then open http://localhost:5173 and sign in — questions containing “Filter” or “Revenue” trigger tool calls in the mock LLM.
 
 More for contributors (in German): [architecture](docs/architecture.md), [development guide](docs/development.md) (test loops, helper scripts, production build) and [contributing](docs/contributing.md) (checklists for adding a tool, a setting, an Enterprise feature or a UI text).
 
@@ -203,10 +203,10 @@ The chart never needs a secret in `values.yaml`: every sensitive value is read f
 | `OVP_OIDC_CLIENT_SECRET` | `oidc.clientSecretSecret.{existingSecret,key}` | confidential OIDC clients | Client secret for Entra ID / Keycloak (public PKCE clients need none) |
 | `OVP_LICENSE` | `license.{existingSecret,key}` | Enterprise | Signed licence key |
 | `OVP_DATABASE_URL` | `memory.database.external.{existingSecret,key}` | `memory.database.mode=external` | Postgres URI (`postgresql://user:pass@host:5432/db`); with `mode=cnpg` the operator's `<release>-db-app`/`uri` is used |
-| `OVP_SECRET_KEY` | `app.secretKeySecret.{existingSecret,key}` | secrets entered in the admin UI | ≥ 32 characters (`openssl rand -hex 32`); encrypts Tableau Connected-App secrets at rest (AES-256-GCM) |
+| `OVP_SECRET_KEY` | `app.secretKeySecret.{existingSecret,key}` | secrets entered in the admin UI | ≥ 32 characters (`openssl rand -hex 32`); encrypts secrets entered in the admin UI at rest (AES-256-GCM): Tableau Connected-App secrets, the OIDC client secret and an overridden LLM API key |
 | `OVP_SMTP_URL` | `smtp.urlSecret.{existingSecret,key}` | Watch email channel | SMTP URL for Watch alert emails, e.g. `smtps://user:pass@mail.example.com:465` |
 | `OVP_TABLEAU_<NAME>` | `tableau.secretRefs[]` (`env`, `secretName`, `key`) | env-referenced site secrets | Connected-App secret per Tableau site, referenced by name in the admin UI instead of storing it in the DB |
-| `OVP_MCP_<NAME>` | `mcp.secretRefs[]` (`env`, `secretName`, `key`) | MCP servers with tokens | Bearer token per MCP server, referenced by name in the admin UI |
+| `OVP_MCP_<NAME>` | `mcp.secretRefs[]` (`env`, `secretName`, `key`, `origin`) | MCP servers with tokens | Bearer token per MCP server, referenced by name in the admin UI; `origin` (rendered as `OVP_MCP_<NAME>_ORIGIN`) is mandatory and names the only HTTPS origin the token is sent to |
 | registry pull credentials | `imagePullSecrets` (list of `{ name }`) | `image.edition=enterprise` | `kubernetes.io/dockerconfigjson` secret with the customer's GHCR read token for the private `ghcr.io/bl0rb/openvizpilot-enterprise` package (`kubectl create secret docker-registry …`; access and instructions come with the licence) |
 
 **Plain configuration — `values.yaml`, no vault needed**

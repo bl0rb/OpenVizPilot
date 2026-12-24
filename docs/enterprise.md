@@ -22,10 +22,42 @@ aus, was sie nicht speichern kann, `/api/memory/prefs` antwortet mit `402 licens
 Antwortfokus wird serverseitig ignoriert (die Prüfung sitzt im Chat-Endpunkt, nicht in der
 Extension). Ohne `actions` weiß das Modell nichts von der Aktionssyntax (System-Prompt-Abschnitt
 entfällt) und die Extension verwirft eine dennoch auftauchende Aktionsliste zusätzlich clientseitig —
-es entstehen weder Vorschlags-Chips noch eine Ausführung. Lizenzpflichtig ist das **Erzeugen** von Fakten: `GET` und `DELETE /api/memory` bleiben
-immer offen, damit Auskunft und Löschung (DSGVO Art. 15/17) nie an einem Lizenzschlüssel hängen —
-läuft eine Lizenz aus, bleiben bereits gespeicherte Fakten im Panel sichtbar und löschbar, es kommen
-nur keine neuen hinzu. Welche Features gerade aktiv sind, sagt `GET /api/features`.
+es entstehen weder Vorschlags-Chips noch eine Ausführung. Welche Features gerade aktiv sind, sagt `GET /api/features`.
+
+### Auskunft und Löschung ohne Lizenz
+
+Lizenzpflichtig ist das **Erzeugen** von Fakten. `GET` und `DELETE /api/memory` bleiben im
+**Enterprise-Image** auch ohne gültige Lizenz offen, damit Auskunft und Löschung (DSGVO Art. 15/17) nie an
+einem Lizenzschlüssel hängen — läuft eine Lizenz aus, bleiben bereits gespeicherte Fakten im Panel
+sichtbar und löschbar, es kommen nur keine neuen hinzu. Im Modus `oidc` heißt das: Fehlt nur noch die
+SSO-Lizenz (Issuer, Client, öffentliche URL und Client-Secret sind in Ordnung), bleiben die Anmeldung und
+genau diese beiden Aufrufe mit geprüftem ID-Token möglich. Alles andere unter `/api/*` antwortet mit `503`,
+auch `/api/session` und `/api/memory/prefs`.
+
+Die Freigabe **KI-Chat** gilt davon unabhängig weiter ([Benutzerfreigaben](user-approvals.md)): Ohne sie
+antwortet auch `/api/memory` mit `403`. Vor dem Entzug sollte die Person ihre Fakten löschen können; sonst
+die Freigabe dafür kurzzeitig wieder erteilen.
+
+Die **Core-Edition** enthält diese Funktion nicht: `/api/memory` ist dort gesperrt, gespeicherte Fakten
+blieben unerreichbar in der Datenbank liegen. **Vor** einem Wechsel von `image.edition: enterprise` auf
+`core` mit derselben Datenbank deshalb die Middleware stoppen und die Daten löschen — unwiderruflich, ein
+späterer Wechsel zurück legt die Tabellen leer neu an:
+
+```sql
+-- Persönliche Fakten, gespeicherte Abfragen und deren Änderungszähler (letzterer nur in Postgres)
+DROP TABLE IF EXISTS user_facts;
+DROP TABLE IF EXISTS user_dashboard_prefs;
+DROP TABLE IF EXISTS user_memory_state;
+-- Watch: Regeln mit Name und E-Mail der Person, Alerts mit Kennzahlwerten
+DROP TABLE IF EXISTS ee_watch_alerts;
+DROP TABLE IF EXISTS ee_watch_rules;
+-- Serverseitiger Datenzugriff: Einwilligungen und Protokoll (Pseudonyme)
+DROP TABLE IF EXISTS ee_datasource_consent;
+DROP TABLE IF EXISTS ee_server_data_audit;
+```
+
+Vorhandene Aufbewahrungspflichten für das Protokoll vorher prüfen; Datenbank-Backups enthalten die Daten bis
+zu ihrem Ablauf weiter.
 
 ## Warum SSO?
 
@@ -79,6 +111,14 @@ speichern“ verifiziert die Lizenzsignatur, und „Anmeldung“ lehnt Single Si
 Env-Defaults (`OVP_AUTH_MODE`, `OVP_OIDC_*`, `OVP_LICENSE`). Secrets und Token werden nie zurückgegeben,
 nur als „vorhanden“ angezeigt.
 
+Das **Client-Secret** liegt verschlüsselt in der Datenbank und braucht dafür `OVP_SECRET_KEY` (mindestens
+32 Zeichen, auf allen Replicas gleich). Ohne den Schlüssel lehnt die Admin-UI ein neues Secret ab; dann
+`OVP_OIDC_CLIENT_SECRET` verwenden. Ein früher im Klartext gespeichertes Secret funktioniert weiter und wird
+beim nächsten Speichern der Einstellungen verschlüsselt, sobald `OVP_SECRET_KEY` gesetzt ist. Fehlt der
+Schlüssel später oder wurde er geändert, ist das Secret nicht mehr lesbar: SSO bleibt mit Begründung gesperrt,
+auch wenn `OVP_OIDC_CLIENT_SECRET` gesetzt ist — den alten Schlüssel wiederherstellen oder das Secret in der
+Admin-UI (mit Admin-Token bzw. Admin-Konto) neu eingeben.
+
 Für die Core-Edition gibt es daneben den Modus **„Benutzerkonten“**: Der Admin legt unter
 **„Benutzer & Zugriff“ → „Lokale Benutzerkonten“** Konten mit Passwort an, die Anwender melden sich damit in der
 Extension an (Sitzungs-Token, 12 h, Lockout nach 5 Fehlversuchen). Das ist der Weg ohne Lizenz.
@@ -89,7 +129,8 @@ Extension an (Sitzungs-Token, 12 h, Lockout nach 5 Fehlversuchen). Das ist der W
 - Die Middleware liefert die Extension aus (Same-Origin) und ist per HTTPS unter einer festen URL erreichbar.
   Diese **öffentliche URL** muss bekannt sein (Feld in der Admin-UI oder `OVP_PUBLIC_URL`): Aus ihr entsteht die
   Redirect-URI `<URL>/auth/callback`; sie wird bewusst nie aus dem Host-Header eines Requests abgeleitet.
-  Ohne sie bleibt SSO blockiert.
+  Ohne sie bleibt SSO blockiert. Die Extension muss über genau diesen Origin geladen sein; bei einem
+  abweichenden Hostnamen lehnt sie die Anmeldung ab.
 - Tableau Server/Cloud: Popups aus der Extension müssen erlaubt sein (Standard).
 - Tableau Desktop: Login über den System-Browser mit Bestätigungscode (siehe Ablauf). Braucht die
   Betriebsdatenbank wie die Benutzerfreigaben ohnehin; mit mehreren Replicas Postgres, Sticky Sessions sind
@@ -161,7 +202,9 @@ OVP_LICENSE=<token>       # oder OVP_LICENSE_PATH=/run/secrets/openvizpilot-lice
 ```
 
 Alternativ in der Admin-UI unter „Lizenz & Aktivierung“. Ohne gültige Lizenz mit Feature `sso` startet die
-Middleware im OIDC-Modus **nicht** (klare Fehlermeldung); abgelaufene Lizenzen deaktivieren die
+Middleware im OIDC-Modus zwar, sperrt aber `/api/*` mit `503 auth_unavailable` (Ausnahme:
+[Auskunft und Löschung](#auskunft-und-löschung-ohne-lizenz)); `/healthz` bleibt
+dabei 200 und zeigt die Sperre nicht an. Abgelaufene Lizenzen deaktivieren die
 Enterprise-Funktionen. Der Status steht in der Admin-UI unter „Lizenz & Aktivierung“ und auf der „Übersicht“.
 
 Eine Lizenz erlaubt **eine produktive** Installation; Entwicklung, Test und Staging (`OVP_ENVIRONMENT`, Helm
@@ -194,7 +237,8 @@ app:
 
 `npm run dev:demo:sso` startet zusätzlich einen Mock-Identity-Provider (Port 4030, Auto-Login als
 „Anna Beispiel“). Dazu in der `.env`: `OVP_AUTH_MODE=oidc`, `OVP_OIDC_PROVIDER=generic`,
-`OVP_OIDC_ISSUER=http://127.0.0.1:4030`, `OVP_OIDC_CLIENT_ID=openvizpilot-dev`, `OVP_PUBLIC_URL=http://localhost:3000`
-sowie eine Dev-Lizenz (nur im Enterprise-Repository: `npm run sign-license -w @openvizpilot/ee`) — alternativ alles in der Admin-UI eintragen. `OVP_PUBLIC_URL` muss auf
-die **Middleware** zeigen, nicht auf den Vite-Dev-Server: Die Redirect-URI `<OVP_PUBLIC_URL>/auth/callback`
-wird von der Middleware ausgeliefert (Port 3000).
+`OVP_OIDC_ISSUER=http://127.0.0.1:4030`, `OVP_OIDC_CLIENT_ID=openvizpilot-dev`, `OVP_PUBLIC_URL=http://localhost:5173`
+sowie eine Dev-Lizenz (nur im Enterprise-Repository: `npm run sign-license -w @openvizpilot/ee`) — alternativ alles in der Admin-UI eintragen. `OVP_PUBLIC_URL` muss
+denselben Origin haben wie die geladene Extension, sonst lehnt sie die Anmeldung ab. In der Entwicklung ist
+das der Vite-Dev-Server (Port 5173), der `/auth/callback` an die Middleware weiterreicht. Bei einem echten
+Identity-Provider muss `http://localhost:5173/auth/callback` als Redirect-URI eingetragen sein.

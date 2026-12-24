@@ -17,11 +17,17 @@ export function getLoginFieldErrors(username: string, password: string): { usern
  * Admin-UI), Enterprise = Single Sign-On per Popup (ee/). Ersetzt den Chat,
  * bis eine gültige Sitzung vorliegt.
  */
-export function LoginGate(props: { baseUrl: string; config: AuthConfigResponse; onLoggedIn: (session: AuthSession) => void }) {
+export function LoginGate(props: {
+  baseUrl: string;
+  config: AuthConfigResponse;
+  /** Fehler eines im selben Fenster zurückgekehrten SSO-Logins — kein Konfigurationsfehler, erneut anmelden bleibt möglich. */
+  loginError?: string | null;
+  onLoggedIn: (session: AuthSession) => void;
+}) {
   if (props.config.mode === 'oidc') {
-    return <OidcLoginPanel baseUrl={props.baseUrl} config={props.config} onLoggedIn={props.onLoggedIn} />;
+    return <OidcLoginPanel baseUrl={props.baseUrl} config={props.config} loginError={props.loginError} onLoggedIn={props.onLoggedIn} />;
   }
-  return <LocalLogin baseUrl={props.baseUrl} error={props.config.error} onLoggedIn={props.onLoggedIn} />;
+  return <LocalLogin baseUrl={props.baseUrl} error={props.config.error ?? props.loginError ?? undefined} onLoggedIn={props.onLoggedIn} />;
 }
 
 function LocalLogin(props: { baseUrl: string; error?: string; onLoggedIn: (session: AuthSession) => void }) {

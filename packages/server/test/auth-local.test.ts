@@ -2,10 +2,11 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_LICENSE_KID, EE_STUB, encodeLicenseToken, LICENSE_FORMAT_VERSION, signLicensePayload } from '@openvizpilot/ee/server';
 import { createApp } from '../src/app';
 import type { AppConfig } from '../src/env';
+import { openSqliteDatabase } from '../src/memory/sqlite-store';
 import { userAccessId } from '../src/memory/store';
 import { activated, testLicenseEnv } from './license-helper';
 
@@ -141,7 +142,7 @@ describe.skipIf(EE_STUB)('local user login (open core)', () => {
     expect((await app.request('/api/commands', { headers: auth })).status).toBe(401);
   });
 
-  it('lets a user with the admin role administer, while only the initial admin grants or revokes the role', async () => {
+  it('lets a user with the admin role administer and grant or revoke the role for others, but never revoke their own', async () => {
     const instance = createApp(localConfig());
     const { app } = instance;
     const idOf = (username: string) => userAccessId({ provider: 'local', issuer: '', subject: username });
@@ -218,6 +219,10 @@ describe.skipIf(EE_STUB)('local user login (open core)', () => {
 // eine echte Lizenzprüfung für den OIDC-Modus — im Core-Export (EE_STUB) nie
 // verfügbar, diese Suite läuft nur im vollen Baum.
 describe.skipIf(EE_STUB)('runtime auth settings (admin UI)', () => {
+  // Ein neues Client-Secret wird nur verschlüsselt gespeichert.
+  beforeEach(() => { vi.stubEnv('OVP_SECRET_KEY', 'k'.repeat(32)); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
   /** Minimale Sicht auf ee/test/mock-oidc-server.ts — das Modul existiert nur im vollen (privaten) Baum. */
   interface MockOidc {
     issuer: string;
@@ -377,5 +382,105 @@ describe.skipIf(EE_STUB)('runtime auth settings (admin UI)', () => {
     expect(sso.status).toBe(400);
     expect(((await sso.json()) as { error: string }).error).toMatch(/nicht aktiviert/);
     expect((await app.request('/api/models')).status).not.toBe(503);
+  });
+});
+
+describe.skipIf(EE_STUB)('switching SSO on with an undecryptable client secret', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it('is refused until the secret is entered again, so the API does not lock itself', async () => {
+    const admin = { authorization: 'Bearer geheim', 'content-type': 'application/json' };
+    const oidc = { provider: 'generic', issuer: 'https://idp.example', clientId: 'app-1', scopes: 'openid' };
+    const { app } = await activated(createApp(localConfig({ authMode: 'none', publicUrl: 'https://chat.example.com', ...testLicenseEnv(['sso']) })));
+    const put = (body: unknown) => app.request('/api/admin/auth-settings', { method: 'PUT', headers: admin, body: JSON.stringify(body) });
+    vi.stubEnv('OVP_SECRET_KEY', 'k'.repeat(32));
+    expect((await put({ mode: 'none', oidc: { ...oidc, clientSecret: 'geheimes-secret' } })).status).toBe(200);
+    vi.stubEnv('OVP_SECRET_KEY', 'x'.repeat(32));
+    const refused = await put({ mode: 'oidc' });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ code: 'client_secret_unreadable' });
+    expect((await app.request('/api/session')).status).toBe(200);
+    expect((await put({ mode: 'oidc', oidc: { ...oidc, clientSecret: 'geheimes-secret' } })).status).toBe(200);
+    expect((await app.request('/api/session')).status).toBe(401);
+  });
+});
+
+describe('OIDC client secret at rest (admin UI)', () => {
+  const SECRET = 'streng-geheimes-client-secret';
+  const KEY = 'k'.repeat(32);
+  const admin = { authorization: 'Bearer geheim', 'content-type': 'application/json' };
+  const oidc = { provider: 'entra', issuer: 'https://login.example/t/v2.0', clientId: 'app-1', scopes: 'openid profile email' };
+
+  // `mode: none` — Speichern und Anzeigen des Secrets brauchen keine Lizenz.
+  function setup() {
+    const cfg = localConfig({ authMode: 'none' });
+    const { app } = createApp(cfg);
+    const db = openSqliteDatabase(cfg.memoryDbPath!);
+    return {
+      put: (body: Record<string, unknown>) => app.request('/api/admin/auth-settings', { method: 'PUT', headers: admin, body: JSON.stringify({ mode: 'none', ...body }) }),
+      get: async () => (await (await app.request('/api/admin/auth-settings', { headers: admin })).text()),
+      raw: () => (db.prepare('SELECT settings FROM admin_settings WHERE id = 1').all() as Array<{ settings: string }>)[0]?.settings ?? '',
+      seed: (settings: unknown) => db.prepare('INSERT OR REPLACE INTO admin_settings (id, settings) VALUES (1, ?)').run(JSON.stringify(settings)),
+      close: () => db.close(),
+    };
+  }
+  let t: ReturnType<typeof setup>;
+  beforeEach(() => {
+    vi.stubEnv('OVP_SECRET_KEY', KEY);
+    t = setup();
+  });
+  afterEach(() => {
+    t.close();
+    vi.unstubAllEnvs();
+  });
+
+  it('stores a new secret encrypted, never returns it and keeps it when the field stays empty', async () => {
+    const saved = await t.put({ oidc: { ...oidc, clientSecret: SECRET } });
+    expect(saved.status).toBe(200);
+    const text = await saved.text();
+    expect(text).not.toContain(SECRET);
+    expect(text).not.toContain('clientSecretEncrypted');
+    expect(JSON.parse(text)).toMatchObject({ secretKeyConfigured: true, stored: { hasClientSecret: true, oidc: { clientSecretUnreadable: false } } });
+    expect(t.raw()).not.toContain(SECRET);
+    const box = (JSON.parse(t.raw()) as { oidc: { clientSecretEncrypted: unknown } }).oidc.clientSecretEncrypted;
+    expect((await t.put({ oidc: { ...oidc, scopes: 'openid' } })).status).toBe(200);
+    expect(JSON.parse(t.raw())).toMatchObject({ oidc: { scopes: 'openid', clientSecretEncrypted: box } });
+    // Anderer Client: das alte Secret geht nicht mit.
+    expect((await t.put({ oidc: { ...oidc, clientId: 'app-2' } })).status).toBe(200);
+    expect(t.raw()).not.toContain('clientSecretEncrypted');
+  });
+
+  it('refuses a new secret without OVP_SECRET_KEY, names both ways out and changes nothing', async () => {
+    vi.stubEnv('OVP_SECRET_KEY', '');
+    const refused = await t.put({ oidc: { ...oidc, clientSecret: SECRET } });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({ code: 'secret_key_missing', error: expect.stringMatching(/OVP_SECRET_KEY.*OVP_OIDC_CLIENT_SECRET/) });
+    expect(t.raw()).toBe('');
+    // Ohne Secret (public client oder Secret aus der Env) bleibt alles speicherbar.
+    expect((await t.put({ oidc })).status).toBe(200);
+    expect(JSON.parse(await t.get())).toMatchObject({ secretKeyConfigured: false, stored: { hasClientSecret: false } });
+  });
+
+  it('keeps an old plaintext secret saveable without the key and converts it on the next save with one', async () => {
+    t.seed({ mode: 'none', oidc: { ...oidc, clientSecret: SECRET } });
+    vi.stubEnv('OVP_SECRET_KEY', '');
+    expect((await t.put({ publicUrl: 'https://chat.example.com' })).status).toBe(200);
+    expect(JSON.parse(t.raw())).toMatchObject({ publicUrl: 'https://chat.example.com', oidc: { clientSecret: SECRET } });
+    vi.stubEnv('OVP_SECRET_KEY', KEY);
+    expect((await t.put({ publicUrl: 'https://chat2.example.com' })).status).toBe(200);
+    expect(t.raw()).not.toContain(SECRET);
+    expect(JSON.parse(await t.get())).toMatchObject({ stored: { hasClientSecret: true, oidc: { clientSecretUnreadable: false } } });
+  });
+
+  it('shows an undecryptable secret, keeps the page usable and accepts a new one — but no encrypted value from outside', async () => {
+    expect((await t.put({ oidc: { ...oidc, clientSecret: SECRET } })).status).toBe(200);
+    vi.stubEnv('OVP_SECRET_KEY', 'x'.repeat(32));
+    expect(JSON.parse(await t.get())).toMatchObject({ storedUnreadable: false, stored: { hasClientSecret: true, oidc: { clientSecretUnreadable: true } } });
+    expect((await t.put({ publicUrl: 'https://chat.example.com' })).status).toBe(200);
+    const foreign = (JSON.parse(t.raw()) as { oidc: { clientSecretEncrypted: Record<string, unknown> } }).oidc.clientSecretEncrypted;
+    expect((await t.put({ oidc: { ...oidc, clientSecret: 'neu-eingegeben' } })).status).toBe(200);
+    expect(JSON.parse(await t.get())).toMatchObject({ stored: { hasClientSecret: true, oidc: { clientSecretUnreadable: false } } });
+    await t.put({ oidc: { ...oidc, clientId: 'app-3', clientSecretEncrypted: foreign } });
+    expect(t.raw()).not.toContain('clientSecretEncrypted');
   });
 });

@@ -17,22 +17,28 @@ Einzelne Dateien oder Workspaces gezielt testen und was die CI zusätzlich prüf
 curl -s http://localhost:3000/healthz
 ```
 
+Chat und Modelle brauchen eine freigegebene Person: unter http://localhost:3000/admin den Modus „Benutzerkonten“ wählen, ein Konto anlegen und dafür **KI-Chat** freigeben. Mit dessen Zugangsdaten anmelden und das Feld `token` der Antwort übernehmen:
+
 ```bash
-curl -s http://localhost:3000/api/models
+curl -s -X POST http://localhost:3000/api/auth/login -H 'content-type: application/json' -d '{"username":"<konto>","password":"<passwort>"}'
 ```
 
 ```bash
-curl -sN -X POST http://localhost:3000/api/chat -H 'content-type: application/json' -d '{"context":"# Test-Dashboard\n\n## Worksheet: Umsatz\nSpalten: Region (string)","messages":[{"role":"user","content":"Was zeigt das Dashboard?"}]}'
+curl -s http://localhost:3000/api/models -H 'authorization: Bearer <token>'
+```
+
+```bash
+curl -sN -X POST http://localhost:3000/api/chat -H 'authorization: Bearer <token>' -H 'content-type: application/json' -d '{"context":"# Test-Dashboard\n\n## Worksheet: Umsatz\nSpalten: Region (string)","messages":[{"role":"user","content":"Was zeigt das Dashboard?"}]}'
 ```
 
 Erwartung: SSE-Events `delta` … `done`. Die Frage muss Dashboard-Bezug haben — der Scope-Guard weist Allgemeines („Sag nur Hallo“) ab, das ist kein Fehler, sondern die Absicherung. Fehlerfall (Proxy gestoppt): ein `error`-Event mit `retryable:true`, kein Absturz.
 
 ## 2. Browser ohne Tableau (Mock-Modus)
 
-`npm run dev:demo` (nutzt den Mock-LLM-Server) **oder** `npm run dev:mock` (echter LLM-Endpunkt laut `.env`) → http://localhost:5173
+`npm run dev:demo` (nutzt den Mock-LLM-Server) **oder** `npm run dev:mock` (echter LLM-Endpunkt laut `.env`) → http://localhost:5173, dort mit dem freigegebenen Konto aus Schritt 1 anmelden (ohne Anmeldung zeigt die Extension nur den Freigabestatus)
 
 - „Welche Filter sind gerade aktiv?“ → Tool-Chip `get_filters` erscheint, Antwort nennt Region/Bestelldatum/Kategorie.
-- „Zeig mir die Umsatzdaten nach Region“ → Tool-Chip `get_worksheet_summary_data`, Markdown-Tabelle mit 4 Regionen, Fußnote „Zeige 4 von 4 Zeilen“.
+- „Zeig mir die Umsatzdaten nach Region“ → Tool-Chip `get_worksheet_summary_data`, Markdown-Tabelle mit 4 Regionen, darüber die Zeile „Zeige 4 von 4 Zeilen.“.
 - Tool-Chip aufklappen → Rohvorschau des Tool-Ergebnisses.
 - Stopp-Button während einer laufenden Antwort → Stream bricht ab, Notiz „Abgebrochen.“
 - Zahnrad → Einstellungen: Modell-Liste kommt aus `GET /api/models`.

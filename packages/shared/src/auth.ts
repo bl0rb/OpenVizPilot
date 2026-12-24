@@ -22,11 +22,12 @@ export type OidcProvider = z.infer<typeof oidcProviderSchema>;
  * darüber. `http://` nur für Loopback (lokaler Mock-IdP in der Entwicklung).
  */
 export function isSecureIssuerUrl(value: string): boolean {
-  // Ohne `URL` (shared läuft auch ohne DOM-/Node-Typen): Schema und Host (inkl. Userinfo, damit
-  // `http://localhost@evil.example` nicht als Loopback durchgeht).
+  // Ohne `URL` (shared läuft auch ohne DOM-/Node-Typen): Schema und Host.
   const match = /^(https?):\/\/(\[[^\]]*\]|[^/:?#]*)/i.exec(value);
   if (!match) return false;
   if (match[1]!.toLowerCase() === 'https') return true;
+  // Zugangsdaten vor dem Host verdecken das Ziel (`http://localhost:x@evil.example`).
+  if (/^http:\/\/[^/?#]*@/i.test(value)) return false;
   return ['localhost', '127.0.0.1', '[::1]'].includes(match[2]!.toLowerCase());
 }
 

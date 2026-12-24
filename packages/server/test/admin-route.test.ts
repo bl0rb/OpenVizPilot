@@ -2,11 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EE_STUB } from '@openvizpilot/ee/server';
+import { EE_STUB, encodeLicenseToken, LEASE_FORMAT_VERSION, signLicensePayload } from '@openvizpilot/ee/server';
+import { generateKeyPairSync } from 'node:crypto';
 import { createApp } from '../src/app';
 import { isNewerVersion, RELEASES_API, RELEASES_PAGE } from '../src/routes/admin';
 import type { AppConfig } from '../src/env';
-import { activated, signTestLease, testLicenseEnv } from './license-helper';
+import { activated, signTestLease, TEST_LICENSE_ID, testLicenseEnv } from './license-helper';
 import { userAccessId } from '../src/memory/store';
 
 /**
@@ -360,6 +361,37 @@ describe.skipIf(EE_STUB)('licence activation (lease)', () => {
     expect(after.effective.license).toMatchObject({ status: 'valid', leaseState: 'active', leaseOffline: true, leaseUntil });
   });
 
+  it('refuses a non-production lease in production and an offline lease issued before the deactivation', async () => {
+    // Eigenes Schlüsselpaar: signTestLease stellt nur produktive Leases mit fester Ausstellungszeit aus.
+    const pair = generateKeyPairSync('ed25519');
+    const { app, telemetryStore, authState } = createApp(testConfig({
+      adminToken: 'geheim', memoryDbPath: tmpDbPath(), ...testLicenseEnv(['sso']), environment: 'production',
+      leaseTrustedKeys: { own: (pair.publicKey.export({ format: 'jwk' }) as { x: string }).x },
+    }));
+    const installationId = await telemetryStore!.getInstallationId();
+    const put = (extra: Record<string, unknown>) => {
+      const json = JSON.stringify({ formatVersion: LEASE_FORMAT_VERSION, kid: 'own', licenseId: TEST_LICENSE_ID, installationId, licensee: 'Test GmbH', environment: 'production', issuedAt: new Date().toISOString(), leaseUntil: new Date(Date.now() + 300 * 86_400_000).toISOString(), offline: true, ...extra });
+      const lease = encodeLicenseToken(json, signLicensePayload(json, pair.privateKey));
+      return app.request('/api/admin/license/lease', { method: 'PUT', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ lease }) });
+    };
+    const development = await put({ environment: 'development' });
+    expect(development.status).toBe(400);
+    expect(((await development.json()) as { error: string }).error).toMatch(/Nicht-Produktion/);
+    expect((await telemetryStore!.getLease()).leaseToken).toBeNull();
+
+    const kept = { issuedAt: new Date(Date.now() - 86_400_000).toISOString() };
+    expect((await put(kept)).status).toBe(200);
+    await telemetryStore!.recordDeactivation(Date.now());
+    authState.invalidate();
+    const replayed = await put(kept);
+    expect(replayed.status).toBe(400);
+    expect(((await replayed.json()) as { error: string }).error).toMatch(/vor dem Stilllegen/);
+    expect((await authState.get()).license.status).toBe('inactive');
+    // Eine danach ausgestellte Offline-Lease reaktiviert wie dokumentiert.
+    expect((await put({})).status).toBe(200);
+    expect((await authState.get()).license.status).toBe('valid');
+  });
+
   it('refreshes on demand and needs a database and a valid licence', async () => {
     const instance = createApp(testConfig({ adminToken: 'geheim', memoryDbPath: tmpDbPath(), ...testLicenseEnv(['sso']) }));
     // Ohne Endpunkt (Tests) wird nichts gesendet — die Route antwortet trotzdem mit dem Stand.
@@ -400,7 +432,7 @@ describe('stilllegen / übertragen (L3)', () => {
   it.skipIf(EE_STUB)('lets only the initial admin reactivate a deactivated installation', async () => {
     const instance = createApp(testConfig({ adminToken: 'geheim', authMode: 'local', memoryDbPath: tmpDbPath(), ...testLicenseEnv(['sso']) }));
     const delegated = { ...(await delegatedAdmin(instance.app)), 'content-type': 'application/json' };
-    await instance.telemetryStore!.recordDeactivation();
+    await instance.telemetryStore!.recordDeactivation(Date.now());
     instance.authState.invalidate();
 
     const refresh = await instance.app.request('/api/admin/license/refresh', { method: 'POST', headers: delegated });
@@ -477,6 +509,48 @@ describe('PUT /api/admin/user-access/:id — Serverdaten (W5)', () => {
     expect((await app.request(`/api/admin/user-access/${id}`, { method: 'PUT', headers: json, body: JSON.stringify({ ai: false, tableauApi: false, serverData: false }) })).status).toBe(200);
     expect((await memoryStore!.getUserAccess(id))?.serverData).toBe(false);
     expect(await memoryStore!.getServerDataConsent(id)).toBeNull();
+  });
+});
+
+describe('PUT /api/admin/user-access/:id — einzelne Freigaben', () => {
+  const json = { authorization: 'Bearer geheim', 'content-type': 'application/json' };
+
+  it('writes only the supplied fields, so parallel changes of different grants both survive', async () => {
+    const { app, memoryStore } = createApp(testConfig({ adminToken: 'geheim', authMode: 'local', memoryDbPath: tmpDbPath() }));
+    await app.request('/api/admin/users', { method: 'POST', headers: json, body: JSON.stringify({ username: 'anna', password: 'sehr-geheimes-passwort' }) });
+    const id = userAccessId({ provider: 'local', issuer: '', subject: 'anna' });
+    const put = (body: unknown, headers: Record<string, string> = json) => app.request(`/api/admin/user-access/${id}`, { method: 'PUT', headers, body: JSON.stringify(body) });
+
+    const results = await Promise.all([put({ ai: true }), put({ tableauApi: true }), put({ serverData: true })]);
+    expect(results.map((r) => r.status)).toEqual([200, 200, 200]);
+    expect(await memoryStore!.getUserAccess(id)).toMatchObject({ ai: true, tableauApi: true, serverData: true, admin: false });
+
+    // Andere Freigabe ändern lässt die Einwilligung stehen, Serverdaten abschalten löscht sie.
+    await memoryStore!.setServerDataConsent(id, new Date());
+    expect((await put({ ai: false })).status).toBe(200);
+    expect(await memoryStore!.getServerDataConsent(id)).not.toBeNull();
+    expect((await put({ serverData: false })).status).toBe(200);
+    expect(await memoryStore!.getServerDataConsent(id)).toBeNull();
+    expect(await memoryStore!.getUserAccess(id)).toMatchObject({ ai: false, tableauApi: true, serverData: false });
+  });
+
+  it('rejects empty, unknown and mistyped updates, foreign callers and revoking the own admin role', async () => {
+    const { app, memoryStore } = createApp(testConfig({ adminToken: 'geheim', authMode: 'local', memoryDbPath: tmpDbPath() }));
+    await app.request('/api/admin/users', { method: 'POST', headers: json, body: JSON.stringify({ username: 'anna', password: 'sehr-geheimes-passwort' }) });
+    const id = userAccessId({ provider: 'local', issuer: '', subject: 'anna' });
+    const put = (body: unknown, headers: Record<string, string> = json) => app.request(`/api/admin/user-access/${id}`, { method: 'PUT', headers, body: JSON.stringify(body) });
+    for (const body of [{}, { role: 'admin' }, { ai: true, id: 'x' }, { ai: 'true' }, { ai: null }]) expect((await put(body)).status, JSON.stringify(body)).toBe(400);
+    expect((await put({ ai: true }, { 'content-type': 'application/json' })).status).toBe(401);
+
+    const login = await app.request('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'anna', password: 'sehr-geheimes-passwort' }) });
+    const asAnna = { authorization: `Bearer ${((await login.json()) as { token: string }).token}`, 'content-type': 'application/json' };
+    expect((await put({ admin: true }, asAnna)).status).toBe(403);
+    expect((await memoryStore!.getUserAccess(id))).toMatchObject({ ai: false, admin: false });
+    expect((await put({ admin: true })).status).toBe(200);
+    const selfRevoke = await put({ admin: false }, asAnna);
+    expect(selfRevoke.status).toBe(403);
+    expect(((await selfRevoke.json()) as { code: string }).code).toBe('self_revoke');
+    expect((await memoryStore!.getUserAccess(id))?.admin).toBe(true);
   });
 });
 

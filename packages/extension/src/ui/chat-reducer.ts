@@ -91,7 +91,9 @@ export function reducer(items: ChatItem[], action: Action): ChatItem[] {
     case 'suggestions':
       return [...items, { kind: 'suggestions', id: nextId++, suggestions: action.suggestions }];
     case 'tool': {
-      const idx = items.findIndex((i) => i.kind === 'tool' && i.callId === action.callId);
+      // Nur der noch laufende Schritt ist gemeint: Manche Provider vergeben dieselbe
+      // Call-ID in jeder Runde neu, abgeschlossene Schritte bleiben dann als Beleg stehen.
+      const idx = items.findIndex((i) => i.kind === 'tool' && i.callId === action.callId && i.status === 'running');
       if (idx >= 0) {
         const updated = [...items];
         updated[idx] = {

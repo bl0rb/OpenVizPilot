@@ -31,7 +31,7 @@ import { chooseLocale, loadStoredLocale } from '../locale';
 import { executeDashboardAction } from '../tableau/actions';
 import { getTableau, type Dashboard } from '../tableau/api';
 import { buildContextSnapshot } from '../tableau/context-snapshot';
-import { describeContextChange, registerContextInvalidation } from '../tableau/events';
+import { describeContextChange, registerContextInvalidation, type ContextChange } from '../tableau/events';
 import { executeToolCall } from '../tools/registry';
 import { createServerDataConsentGate, executeMcpTool, executeTableauTool, ServerDataConsentDialog } from '@openvizpilot/ee/extension';
 import { setConfigureHandler } from '../main';
@@ -91,14 +91,14 @@ export function App(props: { dashboard: Dashboard }) {
   // Enterprise-Login (OIDC): Auth-Modus der Middleware und die aktuelle
   // Sitzung (ID-Token, nur im sessionStorage) — siehe ee/extension.
   const [authConfig, setAuthConfig] = useState<AuthConfigResponse | null>(null);
-  const [authSession, setAuthSession] = useState<AuthSession | null>(() => loadSession());
+  const [activeSession, setActiveSession] = useState<{ baseUrl: string; session: AuthSession | null } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
   const [contextDirty, setContextDirty] = useState(false);
   // Klartext der letzten Kontextänderung („Filter ‚Region' geändert") und das
   // Worksheet, in dem der Anwender zuletzt etwas markiert hat.
-  const [contextChange, setContextChange] = useState<string | null>(null);
+  const [contextChange, setContextChange] = useState<ContextChange | null>(null);
   const [selectionIn, setSelectionIn] = useState<string | null>(null);
   /** Merkt sich, dass die nächste Markierung von einem eigenen Action-Chip stammt. */
   const ownSelectionRef = useRef(false);
@@ -143,6 +143,26 @@ export function App(props: { dashboard: Dashboard }) {
 
   const session = useMemo(() => new ChatSession(), []);
   const snapshotRef = useRef<{ value: string | null; dirty: boolean }>({ value: null, dirty: true });
+  /** Vom Server geprüfte Identität, zu der der angezeigte Verlauf gehört; null = noch keine bekannt. */
+  const historyOwnerRef = useRef<string | null>(null);
+  const draftRef = useRef('');
+
+  /** Verwirft alles, was zur bisherigen Person gehört: Verlauf, laufende Antwort, offene Rückfragen, Ablehnungen. */
+  const resetConversation = useCallback(() => {
+    session.reset();
+    dispatch({ type: 'clear' });
+    setBusy(false);
+    draftRef.current = '';
+    snapshotRef.current = { value: null, dirty: true };
+    consentGateRef.current = createServerDataConsentGate(showServerDataConsentDialog);
+    setConsentPrompt((open) => { open?.resolve(false); return null; });
+    setConfirmRequest((open) => { open?.resolve(false); return null; });
+  }, [session, showServerDataConsentDialog]);
+
+  /** Bricht eine laufende Antwort ab, weil die Freigabe fehlt — sichtbar und wiederholbar statt stumm. */
+  const interruptTurn = useCallback(() => {
+    if (session.stop()) dispatch({ type: 'error', text: t('app.chat.accessInterrupted'), retryable: true });
+  }, [session]);
   const userId = useMemo(() => {
     try {
       return getTableau().extensions.environment.uniqueUserId ?? '';
@@ -176,7 +196,7 @@ export function App(props: { dashboard: Dashboard }) {
       onDirty: (change) => {
         snapshotRef.current.dirty = true;
         setContextDirty(true);
-        setContextChange(describeContextChange(change));
+        setContextChange(change);
       },
       // Eine Markierung verwirft den Kontext nicht — sie bietet nur an, sie
       // auszuwerten (der Snapshot enthält Markierungen ohnehin nicht). Was der
@@ -198,6 +218,10 @@ export function App(props: { dashboard: Dashboard }) {
   const baseUrl = isAllowedBackendUrl(settings.backendUrl).ok
     ? settings.backendUrl.trim().replace(/\/$/, '')
     : '';
+  // Sitzung nur für das Backend, das sie ausgestellt hat: Die Backend-URL kommt aus
+  // dem Workbook, bei jedem Wechsel zählt allein die dort gespeicherte Anmeldung.
+  const storedSession = useMemo(() => loadSession(baseUrl), [baseUrl]);
+  const authSession = activeSession?.baseUrl === baseUrl ? activeSession.session : storedSession;
   // Im OIDC-Modus ist das ID-Token der Bearer für alle API-Aufrufe; sonst
   // der optionale Shared-Token aus den Einstellungen.
   const apiToken = authSession?.token ?? settings.apiToken.trim();
@@ -212,6 +236,8 @@ export function App(props: { dashboard: Dashboard }) {
   const [featuresLoaded, setFeaturesLoaded] = useState(false);
   const [accessState, setAccessState] = useState<{ key: string; value?: UserAccess; error?: string } | null>(null);
   const [accessReload, setAccessReload] = useState(0);
+  // Lädt den Anmeldemodus erneut: Er kann beim Start nicht abrufbar gewesen oder inzwischen umgestellt sein.
+  const [authConfigReload, setAuthConfigReload] = useState(0);
   const accessKey = JSON.stringify([baseUrl, apiToken]);
   const access = accessState?.key === accessKey ? accessState.value : undefined;
   // Daten erst laden, wenn die Anmeldung geklärt ist — sonst 401-Rauschen mit
@@ -243,26 +269,36 @@ export function App(props: { dashboard: Dashboard }) {
   useEffect(() => {
     let cancelled = false;
     void fetchAuthConfig(baseUrl).then((config) => {
-      if (!cancelled) setAuthConfig(config);
+      // Unverändert dieselbe Referenz behalten: Sonst startete ein 401 die Prüfung
+      // unten sofort neu und liefe mit dem nächsten 401 im Kreis.
+      if (!cancelled) setAuthConfig((current) => (JSON.stringify(current) === JSON.stringify(config) ? current : config));
     });
     return () => {
       cancelled = true;
     };
-  }, [baseUrl]);
+  }, [baseUrl, authConfigReload]);
 
-  const logout = useCallback(() => {
+  /** Sitzung ungültig oder abgelaufen (401): Der Verlauf bleibt, bis feststeht, wer sich neu anmeldet. */
+  const endSession = useCallback(() => {
     if (authSession) logoutRemote(baseUrl, authSession.token);
-    clearSession();
-    setAuthSession(null);
+    clearSession(baseUrl);
+    setActiveSession({ baseUrl, session: null });
+    setAuthConfigReload((value) => value + 1);
   }, [authSession, baseUrl]);
 
-  const onLoggedIn = useCallback((next: AuthSession) => {
-    saveSession(next);
-    setAuthSession(next);
-  }, []);
+  /** Ausdrückliches Abmelden: Die nächste Person am selben Dashboard darf nichts davon sehen. */
+  const logout = useCallback(() => {
+    endSession();
+    resetConversation();
+  }, [endSession, resetConversation]);
 
   // Same-Window-SSO-Login (Popup blockiert) beim Start abschließen.
   const [loginError, setLoginError] = useState<string | null>(null);
+  const onLoggedIn = useCallback((next: AuthSession) => {
+    saveSession(baseUrl, next);
+    setActiveSession({ baseUrl, session: next });
+    setLoginError(null);
+  }, [baseUrl]);
   useEffect(() => {
     let cancelled = false;
     completeRedirectLogin({ baseUrl })
@@ -286,15 +322,19 @@ export function App(props: { dashboard: Dashboard }) {
       try {
         const value = await fetchUserAccess(baseUrl, apiToken, controller.signal);
         if (cancelled) return;
+        // Vor dem Anzeigen des Chats: Eine Identität gilt nur zusammen mit ihrem Backend.
+        const owner = JSON.stringify([baseUrl, value.user]);
+        if (historyOwnerRef.current !== null && historyOwnerRef.current !== owner) resetConversation();
+        historyOwnerRef.current = owner;
         setAccessState({ key: accessKey, value });
-        if (!value.ai) { session.stop(); setFeatures(NO_EE_FEATURES); }
+        if (!value.ai) { interruptTurn(); setFeatures(NO_EE_FEATURES); }
       } catch (error) {
         if (cancelled) return;
         const message = error instanceof Error ? error.message : t('app.access.statusUnavailable');
         setAccessState({ key: accessKey, error: message });
-        session.stop();
+        interruptTurn();
         setFeatures(NO_EE_FEATURES);
-        if (isAuthRequiredError(message)) logout();
+        if (isAuthRequiredError(message)) endSession();
       }
     };
     void refresh();
@@ -304,7 +344,7 @@ export function App(props: { dashboard: Dashboard }) {
       controller.abort();
       clearInterval(timer);
     };
-  }, [authConfig, needsLogin, accessKey, accessReload, logout, session]);
+  }, [authConfig, needsLogin, accessKey, accessReload, endSession, interruptTurn, resetConversation]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -417,13 +457,23 @@ export function App(props: { dashboard: Dashboard }) {
   );
 
   const getContext = useCallback(async () => {
-    if (snapshotRef.current.value === null || snapshotRef.current.dirty) {
-      snapshotRef.current.value = await buildContextSnapshot(dashboard);
-      snapshotRef.current.dirty = false;
-      setContextDirty(false);
-      setContextChange(null);
+    const snapshot = snapshotRef.current;
+    if (snapshot.value === null || snapshot.dirty) {
+      // Vor dem Lesen zurücksetzen: Ändert sich währenddessen ein Filter, bleibt
+      // der Snapshot veraltet und wird vor der nächsten Frage neu gebaut.
+      snapshot.dirty = false;
+      try {
+        snapshot.value = await buildContextSnapshot(dashboard);
+      } catch (err) {
+        snapshot.dirty = true;
+        throw err;
+      }
+      if (!snapshot.dirty) {
+        setContextDirty(false);
+        setContextChange(null);
+      }
     }
-    return snapshotRef.current.value;
+    return snapshot.value;
   }, [dashboard]);
 
   const authorContext = settings.dashboardContext.trim() || undefined;
@@ -479,7 +529,7 @@ export function App(props: { dashboard: Dashboard }) {
             onNotice: (text) => dispatch({ type: 'notice', text }),
             onError: (text, retryable) => {
               // Abgelaufene/ungültige SSO-Sitzung: zurück zum Login statt Retry-Schleife.
-              if (isAuthRequiredError(text)) logout();
+              if (isAuthRequiredError(text)) endSession();
               if (/HTTP 403/.test(text)) setAccessReload(value => value + 1);
               dispatch({ type: 'error', text, retryable });
             },
@@ -491,9 +541,10 @@ export function App(props: { dashboard: Dashboard }) {
             },
           },
         )
-        .finally(() => setBusy(false));
+        // Ein verworfener Turn kann nach dem Start des nächsten auslaufen.
+        .finally(() => setBusy(session.running));
     },
-    [session, baseUrl, apiToken, settings.model, settings.maxToolRounds, userId, authorContext, answerFocus, mode, getContext, dashboard, playbookKey, logout, features.actions, authReady, askConfirm],
+    [session, baseUrl, apiToken, settings.model, settings.maxToolRounds, userId, authorContext, answerFocus, mode, getContext, dashboard, playbookKey, endSession, features.actions, authReady, askConfirm],
   );
 
   const send = useCallback(
@@ -539,12 +590,14 @@ export function App(props: { dashboard: Dashboard }) {
           dispatch({ type: 'notice', text: message });
           sendUsageEvents(baseUrl, apiToken || undefined, [{ metric: 'action_executed', key: action.type }]);
         })
-        .catch((err: unknown) =>
+        .catch((err: unknown) => {
+          // Ohne Markierung kommt auch kein Ereignis: Die nächste Auswahl ist wieder die der Person.
+          if (action.type === 'select_marks') ownSelectionRef.current = false;
           dispatch({
             type: 'notice',
             text: t('app.chat.actionFailed', undefined, { error: err instanceof Error ? err.message : String(err) }),
-          }),
-        );
+          });
+        });
     },
     [busy, dashboard, baseUrl, apiToken, features.actions],
   );
@@ -601,14 +654,13 @@ export function App(props: { dashboard: Dashboard }) {
   // User-ID oder ohne Enterprise-Lizenz für "savedQueries" — dann erscheint der
   // Button gar nicht erst, statt beim Speichern an einer 402 zu scheitern.
   const onSaveStandard = useMemo(() => {
-    // Auch ohne Ladefehler kein Speichern anbieten, solange die eigentlichen
-    // Präferenzen nicht bekannt sind — sonst überschreibt eine einzelne neue
-    // Standardfrage einen Datensatz, den wir nie erfolgreich gelesen haben
-    // (UI-Review P1-4).
-    if (!userId || !features.savedQueries || prefs === 'error') return undefined;
+    // Kein Speichern anbieten, solange die eigentlichen Präferenzen nicht
+    // bekannt sind (lädt, nicht verfügbar, Ladefehler) — sonst überschreibt eine
+    // einzelne neue Standardfrage einen Datensatz, den wir nie erfolgreich
+    // gelesen haben (UI-Review P1-4).
+    if (!userId || !features.savedQueries || typeof prefs === 'string') return undefined;
     return (text: string) => {
-      const current: DashboardPrefs =
-        typeof prefs === 'object' && prefs !== null ? prefs : { focus: '', questions: [] };
+      const current: DashboardPrefs = prefs ?? { focus: '', questions: [] };
       // Duplikat-, Höchstzahl- und Kürzungsregeln gehören zur lizenzpflichtigen
       // Funktion und stehen deshalb in ee/.
       const result = addStandardQuestion(current, text);
@@ -714,7 +766,7 @@ export function App(props: { dashboard: Dashboard }) {
         </span>
         {contextDirty && (
           <span class="context-hint" title={t('app.context.updated')}>
-            {contextChange ?? t('app.context.changed')}
+            {contextChange ? describeContextChange(contextChange) : t('app.context.changed')}
           </span>
         )}
         {items.length > 0 && (
@@ -790,7 +842,7 @@ export function App(props: { dashboard: Dashboard }) {
         />
       ) : needsLogin && authConfig ? (
         // Einstellungen bleiben auch vor der Anmeldung erreichbar (z. B. falsche Backend-URL).
-        <LoginGate baseUrl={baseUrl} config={loginError ? { ...authConfig, error: loginError } : authConfig} onLoggedIn={onLoggedIn} />
+        <LoginGate baseUrl={baseUrl} config={authConfig} loginError={loginError} onLoggedIn={onLoggedIn} />
       ) : !authReady ? (
         <section class="login-panel" aria-live="polite">
           <h2>{access ? t('app.access.pendingTitle') : t('app.access.statusTitle')}</h2>
@@ -801,7 +853,7 @@ export function App(props: { dashboard: Dashboard }) {
               <p class="memory-hint">{authSession ? t('app.access.adminHint') : t('app.access.loginHint')}</p>
             </>
           ) : <p>{accessState?.key === accessKey && accessState.error ? accessState.error : t('app.access.checking')}</p>}
-          <button type="button" onClick={() => setAccessReload(value => value + 1)}>{t('app.access.refreshButton')}</button>
+          <button type="button" onClick={() => { setAuthConfigReload(value => value + 1); setAccessReload(value => value + 1); }}>{t('app.access.refreshButton')}</button>
         </section>
       ) : (
         <>
@@ -855,6 +907,7 @@ export function App(props: { dashboard: Dashboard }) {
             mode={mode}
             onModeChange={setMode}
             serverDataAvailable={features.serverData}
+            draftRef={draftRef}
             onSend={send}
             onStop={stop}
           />

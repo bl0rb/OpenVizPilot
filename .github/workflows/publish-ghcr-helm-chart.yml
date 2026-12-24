@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Chart/app version to publish (for example 0.2.0)"
+        description: "Release version without v (for example 0.2.0); run the workflow from tag v<version>"
         required: true
         type: string
 
@@ -42,6 +42,19 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # Ein manueller Lauf baut, was als "Use workflow from" gewählt ist. Nur auf dem
+      # Release-Tag selbst gehören Checkout, CI-Gate, Signatur und Version zusammen.
+      - name: Require the release tag as ref
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ "${GITHUB_REF}" != "refs/tags/v${VERSION}" ]; then
+            echo "::error title=Falscher Ref::Lauf auf ${GITHUB_REF}, erwartet refs/tags/v${VERSION} — unter 'Use workflow from' den Release-Tag wählen."
+            exit 1
+          fi
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -49,12 +62,8 @@ jobs:
         id: version
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="${GITHUB_REF_NAME#v}"
-          fi
-          echo "value=${VERSION}" >> "$GITHUB_OUTPUT"
+          # Auch beim manuellen Lauf ist der Ref der Release-Tag (Schritt oben).
+          echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       # Release-Gate: Chart nur aus einem Core-Export publizieren. Das Chart und
       # das Enterprise-Image entstehen in zwei Repos; nur der Export-Bot
@@ -115,6 +124,6 @@ jobs:
           # das GITHUB_TOKEN darf dann nicht schreiben. Ohne diesen Hinweis
           # steht in den Logs nur "403 Forbidden".
           if ! helm push "${{ steps.package.outputs.file }}" "oci://${{ env.OCI_REPO }}"; then
-            echo "::error title=GHCR-Push abgelehnt::Falls 403: Paket ${{ env.OCI_REPO }}/openvizpilot mit diesem Repository verknüpfen — GitHub → Packages → Package settings → Manage Actions access → Repository hinzufügen, Rolle 'Write'. Danach diesen Workflow erneut ausführen (workflow_dispatch, Version ohne 'v')."
+            echo "::error title=GHCR-Push abgelehnt::Falls 403: Paket ${{ env.OCI_REPO }}/openvizpilot mit diesem Repository verknüpfen — GitHub → Packages → Package settings → Manage Actions access → Repository hinzufügen, Rolle 'Write'. Danach 'Re-run failed jobs' am Tag-Lauf oder workflow_dispatch mit dem Release-Tag als Ref (Eingabe ohne 'v')."
             exit 1
           fi

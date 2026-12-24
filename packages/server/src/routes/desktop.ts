@@ -193,7 +193,7 @@ export function createDesktopRoute(
                 record([{ metric: 'chat_error', key: data.source }]);
                 await send('error', data.source === 'upstream' ? { ...data, message: classifyUpstreamError(undefined, data.message) } : data);
               },
-            });
+            }, abortSignal);
             if (failed || abortSignal.aborted) return;
 
             const calls: ToolCall[] = toolCalls ?? [];
@@ -232,6 +232,13 @@ export function createDesktopRoute(
               continue;
             }
             const { text, suggestions } = extractSuggestions(answerText);
+            // z. B. wenn ein Provider tool_choice "none" ignoriert und statt Text wieder Tool-Calls liefert.
+            if (!text.trim()) {
+              logger.warn('desktop chat empty answer', { model, finishReason });
+              record([{ metric: 'chat_error', key: 'upstream' }]);
+              await send('error', { message: 'Das Modell hat keine Antwort geliefert — bitte erneut versuchen.', source: 'upstream', retryable: true });
+              return;
+            }
             await send('final', { content: text, followups: suggestions?.followups ?? [] });
             await send('done', { finishReason });
             return;

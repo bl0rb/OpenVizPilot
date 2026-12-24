@@ -28,10 +28,10 @@ export async function completeRedirectLogin(_deps: { baseUrl: string; fetchImpl?
 }
 
 /** Single Sign-On ist eine Enterprise-Funktion — die Core-Edition zeigt nur den Hinweis. */
-export function LoginPanel(props: { baseUrl: string; config: AuthConfigResponse; onLoggedIn: (session: AuthSession) => void }) {
+export function LoginPanel(props: { baseUrl: string; config: AuthConfigResponse; loginError?: string | null; onLoggedIn: (session: AuthSession) => void }) {
   return h('div', { class: 'login-panel' }, [
     h('h2', { key: 'h' }, t('login.required')),
-    h('p', { class: 'memory-hint', key: 'p' }, 'Single Sign-On ist eine Enterprise-Funktion — siehe docs/enterprise.md.'),
+    h('p', { class: 'memory-hint', key: 'p' }, t('login.ssoEnterpriseOnly')),
   ]);
 }
 

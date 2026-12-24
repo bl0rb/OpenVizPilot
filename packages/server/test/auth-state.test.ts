@@ -1,9 +1,12 @@
-import { EE_STUB, type LeaseRecord, type TelemetryStore } from '@openvizpilot/ee/server';
-import { describe, expect, it } from 'vitest';
+import { EE_STUB, encodeLicenseToken, LEASE_FORMAT_VERSION, signLicensePayload, type LeaseRecord, type TelemetryStore } from '@openvizpilot/ee/server';
+import { generateKeyPairSync } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAuthStateProvider, LEASE_GRACE_MS, resolveLeaseState } from '../src/auth-state';
 import type { AppConfig } from '../src/env';
 import { createLogger } from '../src/logger';
-import { signTestLease, testLicenseEnv } from './license-helper';
+import type { StoredAuthSettings } from '../src/memory/store';
+import { encryptSecret } from '../src/secret-box';
+import { signTestLease, TEST_LICENSE_ID, testLicenseEnv } from './license-helper';
 
 /**
  * Effektive Lizenz = Signatur UND Lease-Zustand (auth-state.ts): pending → Core,
@@ -48,7 +51,7 @@ function config(overrides: Partial<AppConfig> = {}): AppConfig {
 
 /** Telemetrie-Store im Speicher — nur das, was auth-state liest. */
 function fakeTelemetry(record: Partial<LeaseRecord> = {}): TelemetryStore & { record: LeaseRecord } {
-  const state: LeaseRecord = { leaseToken: null, leaseState: 'none', leaseMessage: null, activationFirstAttemptAt: null, ...record };
+  const state: LeaseRecord = { leaseToken: null, leaseState: 'none', leaseMessage: null, activationFirstAttemptAt: null, deactivatedAt: null, ...record };
   return {
     record: state,
     getInstallationId: async () => 'inst-1',
@@ -74,9 +77,38 @@ const lease = (leaseUntilMs: number, extra: { offline?: boolean; installationId?
 describe('OIDC client secret from the environment', () => {
   const stored = { provider: 'entra' as const, issuer: 'https://login.microsoftonline.com/t/v2.0', clientId: 'app-1', scopes: 'openid profile email' };
   // Nur getAuthSettings wird gelesen — mehr braucht auth-state vom Store hier nicht.
-  const storeWith = (oidc: typeof stored & { clientSecret?: string }) => ({ getAuthSettings: async () => ({ mode: 'oidc' as const, oidc }) }) as unknown as Parameters<typeof createAuthStateProvider>[1];
-  const secretOf = async (oidc: typeof stored & { clientSecret?: string }, extra: Partial<AppConfig>) =>
+  const storeWith = (oidc: NonNullable<StoredAuthSettings['oidc']>) => ({ getAuthSettings: async () => ({ mode: 'oidc' as const, oidc }) }) as unknown as Parameters<typeof createAuthStateProvider>[1];
+  const secretOf = async (oidc: NonNullable<StoredAuthSettings['oidc']>, extra: Partial<AppConfig>) =>
     (await createAuthStateProvider(config(extra), storeWith(oidc), createLogger('error')).get()).oidcSettings?.clientSecret;
+  const key = { OVP_SECRET_KEY: 'k'.repeat(32) };
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it('decrypts a stored secret and still reads an old plaintext one', async () => {
+    vi.stubEnv('OVP_SECRET_KEY', key.OVP_SECRET_KEY);
+    expect(await secretOf({ ...stored, clientSecretEncrypted: encryptSecret('from-db', key) }, { oidcClientSecretEnv: 'from-vault' })).toBe('from-db');
+    expect(await secretOf({ ...stored, clientSecret: 'plain' }, {})).toBe('plain');
+  });
+
+  it.skipIf(EE_STUB)('blocks SSO when the stored secret cannot be decrypted, without falling back to the env secret', async () => {
+    const oidc = { ...stored, clientSecretEncrypted: encryptSecret('from-db', key) };
+    const extra = { ...testLicenseEnv(['sso']), publicUrl: 'https://chat.example.com', oidcClientSecretEnv: 'from-vault' };
+    const telemetry = fakeTelemetry({ leaseToken: signTestLease({ installationId: 'inst-1' }), leaseState: 'active' });
+    const read = () => createAuthStateProvider(config(extra), storeWith(oidc), createLogger('error'), telemetry).get();
+    // Schlüssel fehlt bzw. wurde getauscht.
+    for (const other of ['', 'x'.repeat(32)]) {
+      vi.stubEnv('OVP_SECRET_KEY', other);
+      const state = await read();
+      expect(state.license.status).toBe('valid');
+      expect(state.oidc).toBeNull();
+      expect(state.ownFactsOidc).toBeNull();
+      expect(state.oidcSettings?.clientSecret).toBeUndefined();
+      expect(state.blockedReason).toMatch(/Client-Secret ist nicht entschlüsselbar.*OVP_SECRET_KEY/);
+    }
+    vi.stubEnv('OVP_SECRET_KEY', key.OVP_SECRET_KEY);
+    const ready = await read();
+    expect(ready.blockedReason).toBeNull();
+    expect(ready.oidc?.settings.clientSecret).toBe('from-db');
+  });
 
   it('fills a missing secret of the admin-UI configuration from OVP_OIDC_CLIENT_SECRET (Vault deployments)', async () => {
     expect(await secretOf(stored, { oidcClientSecretEnv: 'from-vault' })).toBe('from-vault');
@@ -164,14 +196,110 @@ describe.skipIf(EE_STUB)('lease state', () => {
     expect(untrusted.license.status).toBe('inactive');
   });
 
+  it('does not accept a non-production lease in production, nor an offline lease from before the deactivation', async () => {
+    // Eigenes Schlüsselpaar: signTestLease stellt nur produktive Leases aus.
+    const pair = generateKeyPairSync('ed25519');
+    const leaseTrustedKeys = { own: (pair.publicKey.export({ format: 'jwk' }) as { x: string }).x };
+    const sign = (extra: Record<string, unknown>) => {
+      const json = JSON.stringify({ formatVersion: LEASE_FORMAT_VERSION, kid: 'own', licenseId: TEST_LICENSE_ID, installationId: 'inst-1', licensee: 'Test GmbH', environment: 'production', issuedAt: new Date(T0 - DAY).toISOString(), leaseUntil: new Date(T0 + 300 * DAY).toISOString(), offline: true, ...extra });
+      return encodeLicenseToken(json, signLicensePayload(json, pair.privateKey));
+    };
+    const development = { leaseToken: sign({ environment: 'development' }), leaseState: 'active' as const };
+    const production = await stateAt(fakeTelemetry(development), T0, { leaseTrustedKeys });
+    expect(production.lease.state).toBe('pending');
+    expect(production.license.status).toBe('inactive');
+    if (production.license.status === 'inactive') expect(production.license.reason).toMatch(/nur für Nicht-Produktion \(development\)/);
+    expect((await stateAt(fakeTelemetry(development), T0, { leaseTrustedKeys, environment: 'development' })).lease.state).toBe('active');
+    expect((await stateAt(fakeTelemetry({ leaseToken: sign({}), leaseState: 'active' }), T0, { leaseTrustedKeys, environment: 'staging' })).lease.state).toBe('active');
+
+    const old = await stateAt(fakeTelemetry({ leaseToken: sign({}), leaseState: 'active', deactivatedAt: T0 }), T0, { leaseTrustedKeys });
+    expect(old.lease.state).toBe('pending');
+    expect(old.license.status).toBe('inactive');
+    expect((await stateAt(fakeTelemetry({ leaseToken: sign({}), leaseState: 'active', deactivatedAt: T0 - 2 * DAY }), T0, { leaseTrustedKeys })).lease.state).toBe('active');
+  });
+
+  it('offers the reduced sign-in for the own facts only when nothing but the licence is missing', async () => {
+    const sso = { authMode: 'oidc' as const, publicUrl: 'https://chat.example.com', oidc: { provider: 'generic' as const, issuer: 'https://idp.example', clientId: 'c', clientSecret: null, scopes: 'openid' } };
+    const active = { leaseToken: lease(T0 + 7 * DAY), leaseState: 'active' as const };
+    const ended: Array<[string, Parameters<typeof stateAt>]> = [
+      ['none', [null, T0, { ...sso, licenseEnv: {} }]],
+      ['expired', [fakeTelemetry(active), T0, { ...sso, ...testLicenseEnv(['sso'], new Date(T0 - 30 * DAY).toISOString()) }]],
+      ['inactive', [fakeTelemetry(), T0, sso]],
+      // Gültige Lizenz ohne das Feature.
+      ['valid', [fakeTelemetry(active), T0, { ...sso, ...testLicenseEnv(['memory'], new Date(T0 + 400 * DAY).toISOString()) }]],
+    ];
+    for (const [status, args] of ended) {
+      const state = await stateAt(...args);
+      expect(state.license.status).toBe(status);
+      expect(state.oidc, status).toBeNull();
+      expect(state.blockedReason, status).toMatch(/Single Sign-On ist deaktiviert/);
+      expect(state.ownFactsOidc, status).not.toBeNull();
+    }
+    for (const broken of [{ oidc: null }, { publicUrl: null }, { oidc: { ...sso.oidc, issuer: 'http://idp.example' } }, { authMode: 'local' as const }]) {
+      expect((await stateAt(null, T0, { ...sso, licenseEnv: {}, ...broken })).ownFactsOidc, JSON.stringify(broken)).toBeNull();
+    }
+    const running = await stateAt(fakeTelemetry(active), T0, sso);
+    expect(running.oidc).not.toBeNull();
+    expect(running.ownFactsOidc).toBeNull();
+  });
+
   it('never widens the licence: no database means pending, no licence stays none, features come from the licence only', async () => {
     const noDb = await stateAt(null, T0);
     expect(noDb.lease.state).toBe('pending');
     expect(noDb.license.status).toBe('inactive');
-    const info = resolveLeaseState({ license: { status: 'none' }, installationId: 'inst-1', record: { leaseToken: lease(T0 + 7 * DAY), leaseState: 'active', leaseMessage: null, activationFirstAttemptAt: null }, environment: 'test', now: new Date(T0) });
+    const info = resolveLeaseState({ license: { status: 'none' }, installationId: 'inst-1', record: { leaseToken: lease(T0 + 7 * DAY), leaseState: 'active', leaseMessage: null, activationFirstAttemptAt: null, deactivatedAt: null }, environment: 'test', now: new Date(T0) });
     expect(info.state).toBe('pending');
     const state = await stateAt(fakeTelemetry({ leaseToken: lease(T0 + 7 * DAY), leaseState: 'active' }), T0, { licenseEnv: {}, licenseTrustedKeys: undefined });
     expect(state.license.status).toBe('none');
+  });
+
+  it('keeps the last known lease when it cannot be read, but still lets it expire', async () => {
+    const telemetry = fakeTelemetry({ leaseToken: lease(T0 + DAY), leaseState: 'active' });
+    const real = telemetry.getLease;
+    let nowMs = T0;
+    let wall = T0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => wall);
+    try {
+      const provider = createAuthStateProvider(config(testLicenseEnv(['sso'], new Date(T0 + 400 * DAY).toISOString())), null, createLogger('error'), telemetry, () => new Date(nowMs));
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      expect((await provider.get()).lease.state).toBe('active');
+
+      telemetry.getLease = async () => { throw new Error('connection lost'); };
+      wall += 60_000; // Cache abgelaufen
+      const bridged = await provider.get();
+      expect(bridged.lease.state).toBe('active');
+      expect(bridged.license.status).toBe('valid');
+      // Dauerhafter Lesefehler verlängert nichts: Karenz und Ablauf laufen weiter.
+      wall += 60_000;
+      nowMs = T0 + 40 * DAY;
+      expect((await provider.get()).lease.state).toBe('expired');
+
+      // Nach einer Admin-Änderung zählt der alte Datensatz nicht mehr.
+      nowMs = T0;
+      provider.invalidate();
+      const closed = await provider.get();
+      expect(closed.license.status).toBe('inactive');
+      expect(closed.lease.message).toMatch(/nicht lesbar/);
+      telemetry.getLease = real;
+      wall += 60_000;
+      expect((await provider.get()).lease.state).toBe('active');
+    } finally {
+      clock.mockRestore();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('stays closed with an accurate reason when the lease was never readable', async () => {
+    const telemetry = fakeTelemetry({ leaseToken: lease(T0 + DAY), leaseState: 'active' });
+    telemetry.getLease = async () => { throw new Error('connection lost'); };
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const sso = { authMode: 'oidc' as const, publicUrl: 'https://chat.example.com', oidc: { provider: 'generic' as const, issuer: 'https://idp.example', clientId: 'c', clientSecret: null, scopes: 'openid' } };
+    const state = await stateAt(telemetry, T0, sso);
+    vi.restoreAllMocks();
+    expect(state.license.status).toBe('inactive');
+    expect(state.oidc).toBeNull();
+    expect(state.blockedReason).toMatch(/Aktivierungszustand nicht lesbar/);
+    expect(state.blockedReason).not.toMatch(/Keine Datenbank|noch nicht aktiviert/);
   });
 
   it('blocks SSO with the activation reason while pending or after grace', async () => {

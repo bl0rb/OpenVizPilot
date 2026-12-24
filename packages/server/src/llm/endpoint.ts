@@ -14,8 +14,8 @@ import { createLLMClient } from './client';
  *    mit OVP_SECRET_KEY. Eine Überschreibung hat IMMER einen eigenen Key — der Env-Key wird
  *    nie an eine in der UI eingetragene Adresse geschickt.
  *
- * Ist eine gespeicherte Überschreibung nicht lesbar (Key nicht entschlüsselbar, oder DB beim
- * Start nicht erreichbar), wird NICHT still auf den Env-Endpunkt zurückgefallen: Der Admin
+ * Ist eine gespeicherte Überschreibung nicht lesbar (Key nicht entschlüsselbar, Inhalt ungültig, oder
+ * DB beim Start nicht erreichbar), wird NICHT still auf den Env-Endpunkt zurückgefallen: Der Admin
  * kann die Überschreibung gewählt haben, damit Dashboard-Daten einen bestimmten Endpunkt
  * nicht verlassen. LLM-Aufrufe scheitern dann kontrolliert, bis das behoben ist.
  */
@@ -75,6 +75,9 @@ export function createLlmEndpointProvider(config: AppConfig, store: MemoryStore 
   let loadedAt = store ? 0 : Number.POSITIVE_INFINITY;
   let loaded = !store;
   let inflight: Promise<void> | null = null;
+  // Wie in auth-state.ts: `invalidate()` verwirft auch einen laufenden Ladevorgang — sonst übernähme
+  // er nach dem Speichern noch die alte Adresse und hielte sie bis zum Ablauf des Caches.
+  let generation = 0;
 
   const apply = (next: LlmEndpointState) => {
     const key = `${next.baseUrl}\n${next.apiKey}`;
@@ -94,16 +97,19 @@ export function createLlmEndpointProvider(config: AppConfig, store: MemoryStore 
   };
 
   const load = async () => {
+    const gen = generation;
     let stored: LlmEndpointSettings | null;
     try {
       stored = await store!.getLlmEndpointSettings();
     } catch (err) {
+      if (gen !== generation) return;
       logger.warn('llm endpoint settings read failed', { name: err instanceof Error ? err.name : 'unknown' });
       // Mit gültigem Stand weiterarbeiten; ohne einen solchen bleibt der Endpunkt gesperrt.
-      if (!loaded) apply({ ...envState, blockedReason: 'LLM-Einstellungen nicht lesbar (Datenbank nicht erreichbar).' });
+      if (!loaded) apply({ ...envState, blockedReason: 'LLM-Einstellungen nicht lesbar (Datenbank nicht erreichbar oder gespeicherter Stand ungültig).' });
       loadedAt = Date.now();
       return;
     }
+    if (gen !== generation) return;
     loaded = true;
     loadedAt = Date.now();
     if (!stored) {
@@ -124,10 +130,12 @@ export function createLlmEndpointProvider(config: AppConfig, store: MemoryStore 
   };
 
   const reload = () => {
-    inflight ??= load().finally(() => {
-      inflight = null;
+    if (inflight) return inflight;
+    const run = load().finally(() => {
+      if (inflight === run) inflight = null;
     });
-    return inflight;
+    inflight = run;
+    return run;
   };
 
   const client = new Proxy({} as OpenAI, {
@@ -144,11 +152,14 @@ export function createLlmEndpointProvider(config: AppConfig, store: MemoryStore 
   return {
     client,
     async refresh() {
-      if (Date.now() - loadedAt >= CACHE_TTL_MS) await reload();
+      // Schleife: Wer auf einen verworfenen Ladevorgang gewartet hat, wartet auch auf dessen Nachfolger.
+      while (Date.now() - loadedAt >= CACHE_TTL_MS) await reload();
     },
     current: () => state,
     async invalidate() {
       if (!store) return;
+      generation += 1;
+      inflight = null;
       loadedAt = 0;
       await reload();
     },

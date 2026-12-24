@@ -10,7 +10,7 @@
 Ein Nutzer sagt im Chat „Sag mir Bescheid, wenn die Marge unter 20 % fällt“ und bestätigt den
 Vorschlag in einer Karte. Die Middleware wertet die Regel nach Zeitplan **im Namen des Nutzers**
 aus — mit denselben vier Hürden wie beim serverseitigen Datenzugriff, bei jedem einzelnen Lauf
-erneut geprüft —, erkennt den Übergang in den Alarmzustand und stellt eine kurze Meldung zu
+erneut geprüft —, erkennt den Übergang in den Alarmzustand (bzw. eine Änderung ab der Schwelle) und stellt eine kurze Meldung zu
 (Webhook, Microsoft Teams oder E-Mail) mit einem Link zur View. Prinzip: **die KI schlägt vor, der
 Mensch bestätigt** — das Chat-Tool legt nie selbst eine Regel an.
 
@@ -25,17 +25,26 @@ Jeder einzelne Lauf prüft erneut:
 
 Scheitert eine Hürde, wird die Regel automatisch deaktiviert (`enabled=false`) mit einem
 Klartext-Grund (z. B. „Freigabe ‚Serverdaten‘ wurde entzogen“) — es erfolgt keine weitere
-Zustellung, bis jemand die Regel manuell wieder aktiviert (und die Hürde behoben ist).
+Zustellung, bis jemand die Regel manuell wieder aktiviert (und die Hürde behoben ist). Lizenz,
+Freigaben und Einwilligung werden auch vor jeder Zustellwiederholung geprüft.
+
+Gelesen wird mit dem gespeicherten Tableau-Benutzernamen der Person. Er wird bei jedem ihrer
+angemeldeten Watch-Aufrufe (Regeln öffnen, ändern, testen) aus dem Username-Claim erneuert; fehlt der
+Claim, lässt sich eine Regel weder anlegen noch wieder aktivieren. Nach einer Umbenennung im IdP oder
+einem geänderten Username-Claim muss die Person Watch daher einmal öffnen — bis dahin gilt der alte Name.
 
 ## Wie eine Regel entsteht
 
 - **Über den Chat**: Wer „sag mir Bescheid / beobachte / melde dich, wenn …“ schreibt, bekommt
-  eine Bestätigungskarte mit allen Feldern editierbar (Name, Schwelle, Zeitplan, Kanal). Das Modell
+  eine Bestätigungskarte: Name, Schwelle, Zeitplan und Kanal sind editierbar; View, Kennzahl mit
+  Aggregat, Filter, Bedingung und Zeitzone zeigt sie zur Kontrolle an. Das Modell
   sucht die View vorher über `tableau_server_search` und legt **nichts selbst an** — erst ein Klick
   auf „Regel anlegen“ sendet `POST /api/watch/rules`.
 - **In den Einstellungen**: Die Extension zeigt die eigenen Regeln (Name, View, Bedingung,
   Zeitplan, Kanal, Status, letzter Wert) mit Ein/Aus-Schalter, „Jetzt testen“ und Löschen. Ein
   vollständiges Anlege-Formular gibt es in v1 nicht — neue Regeln entstehen über den Chat-Vorschlag.
+  „Jetzt testen“ ist gesperrt, solange Watch global ausgeschaltet ist, und zählt zum Budget von 8
+  View-Abfragen je Person in 2 Minuten (gemeinsam mit Desktop-App und Tableau-MCP).
 
 Jede Regel bezieht sich auf **eine** View (per LUID), eine Kennzahl (Spalte + Aggregat:
 Summe/Durchschnitt/Min/Max/Anzahl/letzter Wert), optional einen Zeilenfilter (`Spalte = Wert`,
@@ -52,8 +61,8 @@ und scheitern dann mit `TABLEAU_SITE_UNRESOLVED`; sie müssen nach dem Wechsel a
 
 ## Zeitpläne
 
-`15m` · `1h` · `6h` · `24h` · `weekly` (mit Wochentag + Stunde), Zeitzone als IANA-Name (Default
-`UTC`). Ein Scheduler-Tick läuft jede Minute; in einem Deployment mit mehreren Replicas übernimmt
+`15m` · `1h` · `6h` · `24h` (mit Stunde) · `weekly` (mit Wochentag + Stunde), Zeitzone als IANA-Name
+(im Chat-Vorschlag die des Browsers, wenn keine genannt wird; über die API Default `UTC`). Ein Scheduler-Tick läuft jede Minute; in einem Deployment mit mehreren Replicas übernimmt
 genau eine Instanz die Auswertung (Leader-Claim in der Datenbank). Je Tick werden höchstens 20
 fällige Regeln nacheinander ausgewertet, mit 45 Sekunden Timeout je Regel — bei mehr fälligen
 Regeln folgen die übrigen im nächsten Tick.
@@ -65,15 +74,21 @@ Die Daten kommen über denselben serverseitigen Lesepfad wie beim manuellen `tab
 Regel-Eigentümers) und erzeugen automatisch eine Audit-Zeile (`purpose: watch:<ruleId>`). Zeilen
 werden **nicht gespeichert** — nur der zuletzt berechnete Wert (`lastValue`).
 
-- **Alarm**: bei Übergang von „normal“ zu „auffällig“, danach erneut, wenn der Zustand seit
-  mindestens 24 Stunden ununterbrochen auffällig bleibt (keine Dauerbeschallung bei jedem Tick).
-- **Entwarnung**: eine kurze Meldung beim Rücksprung in den Normalzustand — nur, wenn zuvor
+- **Alarm** (`unter`/`über`): bei Übergang von „normal“ zu „auffällig“, danach erneut, wenn der Zustand seit
+  mindestens 24 Stunden ununterbrochen auffällig bleibt (keine Dauerbeschallung bei jedem Tick);
+  tägliche Regeln erinnern bei jedem Tageslauf, auch wenn er etwas früher startet (Sommerzeit).
+- **Entwarnung** (`unter`/`über`): eine kurze Meldung beim Rücksprung in den Normalzustand — nur, wenn zuvor
   alarmiert wurde.
+- **Änderung in %** meldet Ereignisse statt eines Zustands: Jeder Lauf, dessen Wert sich gegenüber
+  dem vorigen erfolgreichen Lauf mindestens um die Schwelle geändert hat, erzeugt einen eigenen
+  Alarm — auch direkt nach einem anderen. Unveränderte Werte melden nichts; Erinnerungen und
+  Entwarnungen gibt es hier nicht. War der vorige Wert 0, zählt jede Änderung als Alarm, die Meldung
+  nennt dann keinen Prozentwert. Der erste Lauf dient nur als Vergleichswert.
 - **Fehler**: bei einem fehlgeschlagenen Lauf zählt ein Fehlerzähler hoch; nach 5 Fehlern in Folge
   wird die Regel automatisch deaktiviert (mit Grund) statt endlos weiterzuversuchen.
 
-Der Alert-Text (Deutsch, höchstens 600 Zeichen) nennt Regelname, View, Wert gegen Schwelle, den
-Zeitpunkt, einen Link „Analyse öffnen“ und den Hinweis, in wessen Namen gelesen wurde — **nie**
+Der Alert-Text (Deutsch, höchstens 600 Zeichen) nennt Regelname, View, Wert gegen Schwelle (bei
+„Änderung in %“ vorigen und neuen Wert mit Prozentangabe), den Zeitpunkt, einen Link „Analyse öffnen“ und den Hinweis, in wessen Namen gelesen wurde — **nie**
 Rohzeilen der View.
 
 ## Kanäle
@@ -90,7 +105,7 @@ Rohzeilen der View.
   (Titel, Fakten für Wert/Schwelle/Zeitpunkt, Button „Analyse öffnen“).
 - **E-Mail**: nur wenn die Admin-Einstellung „E-Mail-Versand“ aktiv **und** SMTP konfiguriert ist
   (`OVP_SMTP_URL`, `OVP_SMTP_FROM` — siehe unten). Betreff `[OpenVizPilot] <Regelname>`, Text- und
-  einfacher HTML-Teil.
+  einfacher HTML-Teil, 20 Sekunden Gesamtfrist je Versand.
 
 Zustellung erfolgt mit bis zu vier Versuchen (drei Wiederholungen mit Backoff 1/5/15 Minuten);
 scheitern alle, gilt der Alert als `failed`. Wird eine Regel zwischenzeitlich deaktiviert oder
@@ -100,9 +115,11 @@ gelöscht, werden offene Zustellungen verworfen (`failed`, Text gelöscht). Bei 
 
 - **Nie gespeichert**: die gelesenen Zeilen selbst — nur der zuletzt berechnete Wert je Regel.
 - **Alert-Text**: gelöscht, sobald zugestellt (`delivered`); bei endgültigem Fehlschlag (`failed`)
-  bleibt er höchstens 7 Tage erhalten (zur Fehlersuche), dann wird auch er gelöscht.
+  bleibt er höchstens 7 Tage erhalten (zur Fehlersuche), dann wird auch er gelöscht. Nach 7 Tagen
+  noch offene Alerts (etwa weil Watch ausgeschaltet war) gelten als `failed` und werden nicht mehr zugestellt.
 - **Alerts insgesamt**: 90 Tage, danach automatisch gelöscht — wie das Audit-Log des
-  serverseitigen Datenzugriffs.
+  serverseitigen Datenzugriffs. Beide Fristen gelten auch, wenn Watch in den Admin-Einstellungen
+  ausgeschaltet ist.
 - **Audit**: jeder Lesevorgang einer Regel erzeugt eine Audit-Zeile wie beim manuellen
   `tableau_view_data` (Zeitpunkt, Pseudonym, Site, View, Zeilenzahl, Dauer, Status), einsehbar im
   Admin unter „Tableau Server“.

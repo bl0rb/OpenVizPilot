@@ -225,8 +225,12 @@ describe('POST /api/chat dashboard usage', () => {
     await vi.waitFor(async () => {
       const res = await app.request('/api/admin/stats?days=1', { headers: { authorization: 'Bearer geheim' } });
       const data = (await res.json()) as {
+        rows: Array<{ metric: string; key: string; count: number }>;
         dashboards: Array<{ dashboardKey: string; questions: number; users: number; avgPerUser: number; maxPerUser: number }>;
       };
+      // Der Fragen-Zähler je Modell folgt derselben Regel; jeder Request bleibt ein eigener Modellaufruf.
+      expect(data.rows.find((row) => row.metric === 'chat_turn')?.count).toBe(6);
+      expect(data.rows.find((row) => row.metric === 'llm_call')?.count).toBe(8);
       expect(data.dashboards).toEqual([
         { dashboardKey: 'Rentabilität', questions: 5, users: 3, avgPerUser: 1.3, maxPerUser: 2 },
         // Nur ein Anwender → Kennzahlen je Anwender unterdrückt.
@@ -248,8 +252,9 @@ describe('POST /api/chat dashboard usage', () => {
     }
     await vi.waitFor(async () => {
       const res = await app.request('/api/admin/stats?days=1', { headers: { authorization: 'Bearer geheim' } });
-      const data = (await res.json()) as { dashboards: Array<{ dashboardKey: string; questions: number }> };
+      const data = (await res.json()) as { rows: Array<{ metric: string; count: number }>; dashboards: Array<{ dashboardKey: string; questions: number }> };
       expect(data.dashboards).toEqual([expect.objectContaining({ dashboardKey: 'Rentabilität', questions: 1 })]);
+      expect(data.rows.find((row) => row.metric === 'chat_turn')?.count).toBe(1);
     });
   });
 });

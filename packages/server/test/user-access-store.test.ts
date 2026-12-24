@@ -75,6 +75,16 @@ describe('user access persistence', () => {
     expect((await store.getUserAccess(pending.id))?.serverData).toBe(false);
     expect(await store.getServerDataConsent(pending.id)).toBeNull(); // Widerruf löscht die Einwilligung
 
+    // Nur mitgegebene Felder werden geschrieben — auch ai/tableauApi bleiben sonst, wie sie sind.
+    expect(await store.setUserAccess(pending.id, { ai: true, serverData: true })).toBe(true);
+    await store.setServerDataConsent(pending.id, consentAt);
+    expect(await store.setUserAccess(pending.id, { tableauApi: true })).toBe(true);
+    expect(await store.getUserAccess(pending.id)).toMatchObject({ ai: true, tableauApi: true, serverData: true, admin: false });
+    expect(await store.setUserAccess(pending.id, { admin: true })).toBe(true);
+    expect(await store.getUserAccess(pending.id)).toMatchObject({ ai: true, tableauApi: true, serverData: true, admin: true });
+    expect(await store.getServerDataConsent(pending.id)).toEqual(consentAt);
+    expect(await store.setUserAccess(pending.id, { ai: false, tableauApi: false, serverData: false, admin: false })).toBe(true);
+
     expect((await store.ensureUserAccess(oidc)).id).not.toBe(pending.id);
     expect((await store.ensureUserAccess(otherIssuer)).id).not.toBe((await store.ensureUserAccess(oidc)).id);
     expect((await store.listUserAccess()).length).toBe(4);

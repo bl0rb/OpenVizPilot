@@ -22,6 +22,9 @@ spec:
       labels:
         {{- include "openvizpilot.selectorLabels" . | nindent 8 }}
     spec:
+      # Kubernetes setzt sonst je Service <NAME>_PORT=tcp://… — ein Service "ovp" ergäbe ein
+      # ungültiges OVP_PORT, und die Middleware startet nicht.
+      enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -110,6 +113,10 @@ spec:
             - name: OVP_PUBLIC_URL
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.app.allowedOrigins }}
+            - name: OVP_ALLOWED_ORIGINS
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.app.environment }}
             - name: OVP_ENVIRONMENT
               value: {{ . | quote }}
@@ -127,6 +134,8 @@ spec:
               value: {{ required "oidc.clientId ist Pflicht bei auth.mode=oidc" .Values.oidc.clientId | quote }}
             - name: OVP_OIDC_SCOPES
               value: {{ .Values.oidc.scopes | quote }}
+            {{- end }}
+            # Unabhängig von auth.mode: SSO darf auch in der Admin-UI eingerichtet sein.
             {{- with .Values.oidc.clientSecretSecret.existingSecret }}
             - name: OVP_OIDC_CLIENT_SECRET
               valueFrom:
@@ -139,7 +148,6 @@ spec:
               value: {{ . | quote }}
             - name: OVP_OIDC_MCP_SCOPES
               value: {{ $.Values.oidc.mcpScopes | quote }}
-            {{- end }}
             {{- end }}
             {{- with .Values.license.existingSecret }}
             - name: OVP_LICENSE
@@ -238,11 +246,19 @@ spec:
             {{- if not (regexMatch "^OVP_MCP_[A-Z0-9_]+$" .env) }}
             {{- fail "MCP secretRefs.env muss mit OVP_MCP_ beginnen und nur A-Z, 0-9, _ enthalten" }}
             {{- end }}
+            {{- if hasSuffix "_ORIGIN" .env }}
+            {{- fail "MCP secretRefs.env darf nicht auf _ORIGIN enden — diese Variable setzt das Chart aus secretRefs.origin" }}
+            {{- end }}
+            {{- if not (regexMatch "^https://[^/?#@\\s]+/?$" (required (printf "MCP secretRefs.origin fehlt für %s (erlaubter HTTPS-Origin des MCP-Servers, z. B. https://mcp.example.com)" .env) .origin)) }}
+            {{- fail (printf "MCP secretRefs.origin für %s muss ein HTTPS-Origin ohne Pfad sein, z. B. https://mcp.example.com" .env) }}
+            {{- end }}
             - name: {{ .env | quote }}
               valueFrom:
                 secretKeyRef:
                   name: {{ required "MCP secretRefs.secretName fehlt" .secretName | quote }}
                   key: {{ required "MCP secretRefs.key fehlt" .key | quote }}
+            - name: {{ printf "%s_ORIGIN" .env | quote }}
+              value: {{ .origin | quote }}
             {{- end }}
           livenessProbe:
             {{- toYaml .Values.livenessProbe | nindent 12 }}

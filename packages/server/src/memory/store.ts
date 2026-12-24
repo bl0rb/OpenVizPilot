@@ -1,8 +1,19 @@
-import type { AuthSettings, DashboardRegistration, RegisteredDashboard, DashboardPlaybook, Metric, ModelOption, SlashCommand } from '@openvizpilot/shared';
+import {
+  authSettingsSchema,
+  oidcSettingsSchema,
+  type DashboardRegistration,
+  type RegisteredDashboard,
+  type DashboardPlaybook,
+  type Metric,
+  type ModelOption,
+  type SlashCommand,
+} from '@openvizpilot/shared';
 import { createHash } from 'node:crypto';
+import type { z } from 'zod';
 import type { AppConfig } from '../env';
 import type { LlmEndpointSettings } from '../llm/endpoint';
 import type { Logger } from '../logger';
+import { encryptedSecretSchema } from '../secret-box';
 import {
   createPgAuthRelayStore,
   createSqliteAuthRelayStore,
@@ -92,8 +103,40 @@ export interface UserAccess extends UserAccessIdentity {
   serverData: boolean;
 }
 
-/** `admin`/`serverData` weglassen = unverändert lassen (die Admin-Route sendet `serverData` trotzdem immer). */
-export type UserAccessGrants = { ai: boolean; tableauApi: boolean; serverData?: boolean; admin?: boolean };
+/** Weggelassene Freigaben bleiben unverändert — so überschreiben sich gleichzeitige Änderungen verschiedener Felder nicht. */
+export type UserAccessGrants = { ai?: boolean; tableauApi?: boolean; serverData?: boolean; admin?: boolean };
+
+/** Zeile vorhanden, Inhalt aber nicht lesbar (z. B. nach einem Downgrade) — bewusst ohne Inhalt in der Meldung. */
+export class StoredSettingsError extends Error {
+  override name = 'StoredSettingsError';
+}
+
+/**
+ * Anmelde- und LLM-Einstellungen: ungültig ist NICHT „nicht gesetzt“ — sonst gälten still die
+ * Env-Defaults, obwohl der Admin einen strengeren Modus bzw. anderen Endpunkt gewählt hat.
+ */
+export function parseStoredSettings<T>(schema: z.ZodType<T>, raw: string): T {
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    throw new StoredSettingsError('stored settings are not valid JSON');
+  }
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) throw new StoredSettingsError('stored settings do not match the schema');
+  return parsed.data;
+}
+
+/**
+ * Anmelde-Einstellungen, wie sie in der Datenbank liegen: das Client-Secret verschlüsselt
+ * (secret-box.ts). `clientSecret` im Klartext ist Altbestand und wird beim nächsten Speichern mit
+ * gesetztem OVP_SECRET_KEY umgestellt. Bewusst nicht im geteilten Vertrag — kein Client darf einen
+ * verschlüsselten Wert einreichen.
+ */
+export const storedAuthSettingsSchema = authSettingsSchema.extend({
+  oidc: oidcSettingsSchema.extend({ clientSecretEncrypted: encryptedSecretSchema.optional() }).optional(),
+});
+export type StoredAuthSettings = z.infer<typeof storedAuthSettingsSchema>;
 
 /**
  * Zuwachs eines Nutzungszählers: Default 1 (ein Ereignis), sonst eine nicht negative ganze Zahl
@@ -180,16 +223,17 @@ export interface MemoryStore {
    */
   createAdminAccount(passwordHash: string): Promise<boolean>;
   /**
-   * Zählt einen Fehlversuch ATOMAR in der DB hoch (ein einzelnes UPDATE mit
-   * Fenster-Logik + RETURNING) und liefert den neuen Zählerstand. Bewusst
-   * KEIN Read-Modify-Write im Prozess: parallele Falsch-Logins würden sonst
-   * alle denselben alten Stand lesen und der Lockout wäre per Request-Burst
-   * umgehbar — auch über mehrere Replicas hinweg.
+   * Reserviert einen Login-Versuch ATOMAR in der DB (ein einzelnes UPDATE mit
+   * Sperr-/Fenster-Logik + RETURNING), BEVOR das Passwort geprüft wird. Liefert
+   * die Nummer des Versuchs im Fenster oder null, wenn das Konto gesperrt ist —
+   * dann darf das Passwort nicht geprüft werden. Der letzte erlaubte Versuch
+   * setzt die Sperre gleich mit; ein erfolgreicher Login hebt sie über
+   * resetAdminLoginFailures wieder auf. Bewusst KEIN Read-Modify-Write im
+   * Prozess: ein Request-Burst sähe sonst durchgehend das ungesperrte Konto —
+   * auch über mehrere Replicas hinweg.
    */
-  registerFailedAdminLogin(nowMs: number, windowMs: number): Promise<number>;
-  /** Sperrt das Admin-Konto bis zum Zeitpunkt und setzt den Zähler zurück. */
-  lockAdminAccount(untilMs: number): Promise<void>;
-  /** Setzt Fehlversuchs-/Sperr-Zustand nach erfolgreichem Login zurück. */
+  reserveAdminLoginAttempt(nowMs: number, windowMs: number, maxAttempts: number, lockedUntilMs: number): Promise<number | null>;
+  /** Setzt Versuchs-/Sperr-Zustand nach erfolgreichem Login zurück. */
   resetAdminLoginFailures(): Promise<void>;
   createAdminSession(tokenHash: string, expiresAtMs: number): Promise<void>;
   /** true, wenn die Session existiert und nicht abgelaufen ist; räumt Abgelaufenes lazy weg. */
@@ -200,14 +244,19 @@ export interface MemoryStore {
   getUserAuth(username: string): Promise<LocalUserAuth | null>;
   /** false, wenn der Benutzername schon vergeben ist (race-sicherer Insert). */
   createUser(username: string, displayName: string, passwordHash: string): Promise<boolean>;
+  /** Setzt das Passwort, hebt eine Sperre auf und beendet alle Sitzungen — in EINER Transaktion. */
   setUserPassword(username: string, passwordHash: string): Promise<boolean>;
   setUserDisabled(username: string, disabled: boolean): Promise<boolean>;
   deleteUser(username: string): Promise<boolean>;
-  /** Atomar wie registerFailedAdminLogin — liefert den neuen Zählerstand. */
-  registerFailedUserLogin(username: string, nowMs: number, windowMs: number): Promise<number>;
-  lockUser(username: string, untilMs: number): Promise<void>;
+  /** Wie reserveAdminLoginAttempt — null auch für unbekannte und deaktivierte Konten. */
+  reserveUserLoginAttempt(username: string, nowMs: number, windowMs: number, maxAttempts: number, lockedUntilMs: number): Promise<number | null>;
   resetUserLoginFailures(username: string): Promise<void>;
-  createUserSession(tokenHash: string, username: string, expiresAtMs: number): Promise<void>;
+  /**
+   * Legt die Sitzung nur für ein vorhandenes, aktives Konto an; der Login übergibt zusätzlich den
+   * geprüften Hash. false = Passwort wurde seit der Prüfung geändert (oder Konto deaktiviert) —
+   * sonst überlebte eine Anmeldung mit dem alten Passwort das Zurücksetzen.
+   */
+  createUserSession(tokenHash: string, username: string, expiresAtMs: number, verifiedPasswordHash?: string): Promise<boolean>;
   /** Benutzername der gültigen Session oder null; räumt Abgelaufenes lazy weg. */
   getUserSession(tokenHash: string, nowMs: number): Promise<string | null>;
   deleteUserSession(tokenHash: string): Promise<void>;
@@ -221,8 +270,9 @@ export interface MemoryStore {
   /** Speichert die Einwilligung. Widerruf (Freigabe abschalten) läuft über `setUserAccess`, nicht hierüber. */
   setServerDataConsent(id: string, at: Date): Promise<void>;
   // --- Admin-Einstellungen: Anmeldung/OIDC/Lizenz (überschreiben Env) ---
-  getAuthSettings(): Promise<AuthSettings | null>;
-  setAuthSettings(settings: AuthSettings | null): Promise<void>;
+  // Beide Getter: null = nie gesetzt; ungültiger Inhalt wirft StoredSettingsError.
+  getAuthSettings(): Promise<StoredAuthSettings | null>;
+  setAuthSettings(settings: StoredAuthSettings | null): Promise<void>;
   // --- Admin-Einstellung: LLM-Endpunkt (überschreibt OVP_LLM_*, llm/endpoint.ts) ---
   getLlmEndpointSettings(): Promise<LlmEndpointSettings | null>;
   setLlmEndpointSettings(settings: LlmEndpointSettings | null): Promise<void>;
@@ -265,7 +315,7 @@ export interface MemoryBackend {
  */
 export function createMemoryStore(config: AppConfig, logger: Logger): MemoryBackend | null {
   if (config.memoryDatabaseUrl) {
-    const pool = openPgPool(config.memoryDatabaseUrl);
+    const pool = openPgPool(config.memoryDatabaseUrl, logger);
     const store = createPgMemoryStore(pool, logger);
     const telemetry = createPgTelemetryStore(pool, logger);
     return {

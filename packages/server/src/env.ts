@@ -106,7 +106,7 @@ const envSchema = z.object({
   OVP_LICENSE_PATH: z.string().optional(),
   /** Umgebung dieser Installation — zählt bei der Lizenzaktivierung (eine produktive je Lizenz, Nicht-Produktion inklusive). */
   OVP_ENVIRONMENT: emptyAsUnset(z.enum(OVP_ENVIRONMENTS).default('production')),
-  /** Schlüssel für im Web gespeicherte Secrets (aktuell: Tableau Connected-App-Secrets), siehe ee/server/src/secrets.ts. Optional — ohne ihn bleiben nur Env-Secret-Referenzen nutzbar. */
+  /** Schlüssel für in der Admin-UI gespeicherte Secrets (LLM-API-Key, OIDC-Client-Secret, Tableau Connected-App-Secrets), siehe secret-box.ts und ee/server/src/secrets.ts. Optional — ohne ihn lassen sich keine neuen Secrets speichern, nur Env-Werte nutzen. */
   OVP_SECRET_KEY: emptyAsUnset(z.string().min(32, 'OVP_SECRET_KEY muss mindestens 32 Zeichen lang sein').optional()),
   /** SMTP-URL für Watch-E-Mail-Alerts (z. B. smtps://user:pass@host:465), siehe ee/server/src/watch/delivery.ts. */
   OVP_SMTP_URL: z.string().url().optional().or(z.literal('')),
@@ -159,7 +159,7 @@ export interface AppConfig {
    * gültige Lizenz mit Feature "sso", siehe ee/).
    */
   authMode: 'none' | 'token' | 'local' | 'oidc';
-  /** Öffentlicher Origin der Middleware (für OIDC-Redirect-URI); null = aus dem Request. */
+  /** Öffentlicher Origin der Middleware (für OIDC-Redirect-URI); null = nicht gesetzt, SSO bleibt dann gesperrt (nie aus dem Request). */
   publicUrl: string | null;
   oidc: {
     provider: 'entra' | 'keycloak' | 'generic';

@@ -59,6 +59,7 @@ export function renderMarkdown(text: string): string {
       'button',
       'style',
     ],
-    FORBID_ATTR: ['style', 'srcset', 'ping'],
+    // `background` lädt auf Tabellen(zellen) ohne Klick — derselbe Beacon wie ein Bild.
+    FORBID_ATTR: ['style', 'srcset', 'ping', 'background'],
   });
 }

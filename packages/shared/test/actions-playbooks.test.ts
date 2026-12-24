@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   dashboardPlaybookSchema,
   DEFAULT_SLASH_COMMANDS,
@@ -6,9 +6,12 @@ import {
   extractSuggestions,
   mergeCommands,
   playbookEntrySchema,
+  setLocaleOverride,
 } from '../src';
 
 describe('select_marks / activate_sheet suggestions', () => {
+  afterEach(() => setLocaleOverride(null));
+
   it('parses both new action types from a trailing suggestions block', () => {
     const text = `Antwort.\n<suggestions>${JSON.stringify({
       followups: [],
@@ -24,6 +27,7 @@ describe('select_marks / activate_sheet suggestions', () => {
   });
 
   it('describes the actions in plain text (always shown next to the label)', () => {
+    setLocaleOverride('de');
     expect(
       describeAction({ type: 'select_marks', worksheet: 'Umsatz', field: 'Region', values: ['Nord', 'Süd'], label: 'x' }),
     ).toBe('Markiere „Region" = Nord, Süd · Worksheet „Umsatz"');

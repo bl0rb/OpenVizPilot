@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { t } from './i18n';
 
 /**
  * Strukturierte Vorschläge am Ende einer abschließenden LLM-Antwort:
@@ -92,17 +93,17 @@ export interface Suggestions {
 export function describeAction(action: DashboardAction): string {
   switch (action.type) {
     case 'apply_filter':
-      return `Filter „${action.field}" = ${action.values.join(', ')} · Worksheet „${action.worksheet}"`;
+      return t('action.describe.applyFilter', undefined, { field: action.field, values: action.values.join(', '), worksheet: action.worksheet });
     case 'clear_filter':
-      return `Filter „${action.field}" zurücksetzen · Worksheet „${action.worksheet}"`;
+      return t('action.describe.clearFilter', undefined, { field: action.field, worksheet: action.worksheet });
     case 'set_parameter':
-      return `Parameter „${action.parameter}" = ${action.value}`;
+      return t('action.describe.setParameter', undefined, { parameter: action.parameter, value: action.value });
     case 'select_marks':
-      return `Markiere „${action.field}" = ${action.values.join(', ')} · Worksheet „${action.worksheet}"`;
+      return t('action.describe.selectMarks', undefined, { field: action.field, values: action.values.join(', '), worksheet: action.worksheet });
     case 'activate_sheet':
-      return `Wechsle zu Sheet „${action.sheet}"`;
+      return t('action.describe.activateSheet', undefined, { sheet: action.sheet });
     case 'set_zone_visibility':
-      return `${action.visible ? 'Blende ein' : 'Blende aus'}: Bereich „${action.zone}"`;
+      return t(action.visible ? 'action.describe.showZone' : 'action.describe.hideZone', undefined, { zone: action.zone });
   }
 }
 

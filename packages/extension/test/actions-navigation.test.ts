@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setLocaleOverride } from '@openvizpilot/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executeDashboardAction } from '../src/tableau/actions';
 import type { Dashboard, Worksheet } from '../src/tableau/api';
 
@@ -31,7 +32,10 @@ function fakeDashboard(worksheets: Worksheet[]): Dashboard {
   return { name: 'Test', worksheets, async getParametersAsync() { return []; } };
 }
 
+beforeEach(() => setLocaleOverride('de'));
+
 afterEach(() => {
+  setLocaleOverride(null);
   delete (globalThis as Record<string, unknown>).tableau;
 });
 

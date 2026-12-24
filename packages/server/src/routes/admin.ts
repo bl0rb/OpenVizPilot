@@ -13,7 +13,6 @@ import {
   slashCommandListSchema,
   USERNAME_PATTERN,
   validateExtensionUrl,
-  type AuthSettings,
 } from '@openvizpilot/shared';
 import {
   describeLicense,
@@ -31,6 +30,7 @@ import {
   type TelemetryStore,
   createMcpAdminRoute,
   type McpStore,
+  type PersonalizationStore,
   createTableauAdminRoute,
   createWatchAdminRoute,
   type WatchStore,
@@ -53,12 +53,12 @@ import {
   newSessionToken,
   verifyPassword,
 } from '../admin-auth';
-import type { AuthStateProvider } from '../auth-state';
+import { readStoredClientSecret, type AuthStateProvider } from '../auth-state';
 import type { AppConfig } from '../env';
 import type { Logger } from '../logger';
 import { LLM_TIMEOUT_MS } from '../llm/client';
 import { apiKeyHint, normalizeBaseUrl, safeOrigin, testLlmEndpoint, type LlmEndpointProvider } from '../llm/endpoint';
-import type { MemoryStore } from '../memory/store';
+import { StoredSettingsError, type MemoryStore, type StoredAuthSettings } from '../memory/store';
 import { decryptSecret, encryptSecret, isSecretKeyConfigured } from '../secret-box';
 import { resolveUserAccess } from '../user-access';
 import { effectiveDefaultModel } from './chat';
@@ -85,7 +85,8 @@ import { effectiveDefaultModel } from './chat';
  * Rollen: Token bzw. Admin-Konto sind der **initiale Admin**. Zusätzlich (in
  * beiden Betriebsarten) kommt ein Benutzer-Token (lokale Sitzung bzw.
  * OIDC-ID-Token) durch, dessen Access-Record `admin: true` trägt — der
- * **delegierte Admin**. Nur der initiale Admin vergibt/entzieht die Rolle.
+ * **delegierte Admin**. Beide vergeben und entziehen die Rolle; nur sich selbst
+ * kann ein delegierter Admin sie nicht entziehen (403 `self_revoke`).
  *
  * DATENSCHUTZ: GET /stats liefert ausschließlich aggregierte Zähler
  * (Tag · Metrik · Key → Anzahl) — niemals Frage-/Antwort-Inhalte oder
@@ -215,6 +216,8 @@ export function createAdminRoute(
     | null = null,
   /** Wirksamer LLM-Endpunkt (Env oder Admin-UI) — null nur in Tests ohne App. */
   llmEndpoint: LlmEndpointProvider | null = null,
+  /** Fakten und Präferenzen (ee/) — werden mit dem lokalen Konto gelöscht. */
+  personalizationStore: PersonalizationStore | null = null,
 ): Hono<AdminEnv> {
   const app = new Hono<AdminEnv>();
   const tokenMode = Boolean(config.adminToken);
@@ -325,19 +328,16 @@ export function createAdminRoute(
           return c.json({ error: 'Ersteinrichtung steht noch aus' }, 409);
         }
         const now = Date.now();
-        if (account.lockedUntil !== null && account.lockedUntil > now) {
+        // Versuchs-Fenster wie in PaddleDoc: alte Streaks verfallen, erst eine
+        // dichte Serie führt zur Sperre. Der Versuch wird ATOMAR in der DB und
+        // VOR der Passwortprüfung reserviert — ein Request-Burst kann die
+        // Sperre so nicht umgehen, auch nicht mit dem richtigen Passwort.
+        const attempt = await memoryStore!.reserveAdminLoginAttempt(now, LOGIN_FAILURE_WINDOW_MS, LOGIN_MAX_FAILED_ATTEMPTS, now + LOGIN_LOCKOUT_MS);
+        if (attempt === null) {
           return c.json({ error: 'Zu viele Fehlversuche — bitte später erneut versuchen' }, 429);
         }
         if (!(await verifyPassword(password, account.passwordHash))) {
-          // Fehlversuchs-Fenster wie in PaddleDoc: alte Streaks verfallen,
-          // erst eine dichte Serie führt zur Sperre. Das Zählen läuft ATOMAR
-          // in der DB — parallele Falsch-Logins akkumulieren korrekt und
-          // können die Sperre nicht per Request-Burst umgehen.
-          const failed = await memoryStore!.registerFailedAdminLogin(now, LOGIN_FAILURE_WINDOW_MS);
-          if (failed >= LOGIN_MAX_FAILED_ATTEMPTS) {
-            await memoryStore!.lockAdminAccount(now + LOGIN_LOCKOUT_MS);
-            logger.warn('admin login locked after repeated failures');
-          }
+          if (attempt >= LOGIN_MAX_FAILED_ATTEMPTS) logger.warn('admin login locked after repeated failures');
           return c.json({ error: 'Passwort falsch' }, 401);
         }
         await memoryStore!.resetAdminLoginFailures();
@@ -649,6 +649,16 @@ export function createAdminRoute(
   const llmEndpointTestInput = z.object({ baseUrl: httpUrl.optional(), apiKey: z.string().trim().max(4000).optional() });
   const API_KEY_REQUIRED = 'Für eine andere Adresse ist der API-Key Pflicht — ein vorhandener Key wird nie an eine andere Adresse geschickt.';
 
+  /** Unlesbarer Altbestand zählt hier als „nichts gespeichert“ — sonst könnte ein Admin ihn nicht ersetzen. DB-Fehler werfen weiter. */
+  const readStored = async <T>(read: () => Promise<T | null>): Promise<{ value: T | null; unreadable: boolean }> => {
+    try {
+      return { value: await read(), unreadable: false };
+    } catch (err) {
+      if (err instanceof StoredSettingsError) return { value: null, unreadable: true };
+      throw err;
+    }
+  };
+
   const currentDefaultModel = async (): Promise<string> => {
     try {
       return effectiveDefaultModel(config.defaultModel, memoryStore ? await memoryStore.getModelCatalog() : null);
@@ -662,13 +672,19 @@ export function createAdminRoute(
     if (!llmEndpoint) return c.json({ error: 'LLM-Endpunkt nicht verfügbar' }, 503);
     await llmEndpoint.refresh();
     const state = llmEndpoint.current();
-    let stored: { baseUrl: string; updatedAt: string } | null = null;
+    let stored: { baseUrl: string | null; updatedAt: string | null } | null = null;
+    let storedUnreadable = false;
     if (memoryStore) {
       try {
         const settings = await memoryStore.getLlmEndpointSettings();
         stored = settings ? { baseUrl: settings.baseUrl, updatedAt: settings.updatedAt } : null;
       } catch (err) {
         logger.warn('admin llm endpoint read failed', { name: err instanceof Error ? err.name : 'unknown' });
+        if (err instanceof StoredSettingsError) {
+          // Vorhanden, nur nicht lesbar: Die UI muss das Zurücksetzen weiter anbieten.
+          stored = { baseUrl: null, updatedAt: null };
+          storedUnreadable = true;
+        }
       }
     }
     return c.json({
@@ -681,6 +697,7 @@ export function createAdminRoute(
       },
       env: { baseUrl: config.litellmBaseUrl, apiKeyHint: apiKeyHint(config.litellmApiKey) },
       stored,
+      storedUnreadable,
       timeoutMs: LLM_TIMEOUT_MS,
       maxRetries: 0,
       defaultModel: await currentDefaultModel(),
@@ -704,7 +721,7 @@ export function createAdminRoute(
     const input = c.req.valid('json');
     const baseUrl = normalizeBaseUrl(input.baseUrl);
     try {
-      const stored = await memoryStore.getLlmEndpointSettings();
+      const stored = (await readStored(() => memoryStore.getLlmEndpointSettings())).value;
       let apiKey = input.apiKey ? encryptSecret(input.apiKey) : null;
       if (!apiKey) {
         if (!stored || stored.baseUrl !== baseUrl) return c.json({ error: API_KEY_REQUIRED, code: 'api_key_required' }, 400);
@@ -770,7 +787,9 @@ export function createAdminRoute(
 
   const describeAuth = async () => {
     const state = await authState.get();
-    const stored = memoryStore ? await memoryStore.getAuthSettings() : null;
+    const { value: stored, unreadable: storedUnreadable } = memoryStore
+      ? await readStored(() => memoryStore.getAuthSettings())
+      : { value: null, unreadable: false };
     return {
       effective: {
         mode: state.mode,
@@ -789,12 +808,22 @@ export function createAdminRoute(
       stored: stored
         ? {
             mode: stored.mode,
-            oidc: stored.oidc ? { provider: stored.oidc.provider, issuer: stored.oidc.issuer, clientId: stored.oidc.clientId, scopes: stored.oidc.scopes } : null,
-            hasClientSecret: Boolean(stored.oidc?.clientSecret),
+            oidc: stored.oidc
+              ? {
+                  provider: stored.oidc.provider, issuer: stored.oidc.issuer, clientId: stored.oidc.clientId, scopes: stored.oidc.scopes,
+                  /** Verschlüsselt gespeichert, aber nicht entschlüsselbar (OVP_SECRET_KEY fehlt oder geändert) — neu eingeben. */
+                  clientSecretUnreadable: readStoredClientSecret(stored.oidc).unreadable,
+                }
+              : null,
+            hasClientSecret: Boolean(stored.oidc?.clientSecretEncrypted ?? stored.oidc?.clientSecret),
             hasLicense: Boolean(stored.license),
             publicUrl: stored.publicUrl ?? null,
           }
         : null,
+      /** Gespeicherter Stand vorhanden, aber ungültig — neu speichern oder zurücksetzen. */
+      storedUnreadable,
+      /** Ohne OVP_SECRET_KEY lässt sich kein neues Client-Secret speichern. */
+      secretKeyConfigured: isSecretKeyConfigured(),
       // Transparenz: Der Heartbeat ist Teil der Enterprise-Lizenz, aber der
       // Betreiber muss jederzeit sehen können, was rausgeht und wie es lief.
       telemetry: await describeTelemetry({
@@ -872,6 +901,15 @@ export function createAdminRoute(
   });
 
   /**
+   * Legt das Client-Secret nur verschlüsselt ab. Ein gespeicherter Klartext (Altbestand) wird dabei
+   * umgestellt; ohne OVP_SECRET_KEY bleibt er stehen, damit andere Einstellungen speicherbar bleiben.
+   */
+  const sealClientSecret = ({ clientSecret, ...oidc }: NonNullable<StoredAuthSettings['oidc']>): NonNullable<StoredAuthSettings['oidc']> => {
+    if (!clientSecret) return oidc;
+    return isSecretKeyConfigured() ? { ...oidc, clientSecretEncrypted: encryptSecret(clientSecret) } : { ...oidc, clientSecret };
+  };
+
+  /**
    * Speichert Modus/OIDC/Lizenz. Prüft VOR dem Speichern, dass der gewünschte
    * Modus betriebsbereit ist (sonst würde die API fail-closed dichtmachen):
    * 'oidc' braucht eine gültige SSO-Lizenz und Issuer/Client-ID. Ein leeres
@@ -883,8 +921,15 @@ export function createAdminRoute(
     }), async (c) => {
     if (!memoryStore) return c.json({ error: 'Einstellungen benötigen einen Memory-Store' }, 503);
     const input = c.req.valid('json');
+    const newSecret = input.oidc?.clientSecret?.trim();
+    if (newSecret && !isSecretKeyConfigured()) {
+      return c.json({
+        error: 'OVP_SECRET_KEY ist nicht gesetzt — das Client-Secret kann nicht verschlüsselt gespeichert werden. OVP_SECRET_KEY setzen oder das Secret über OVP_OIDC_CLIENT_SECRET bereitstellen.',
+        code: 'secret_key_missing',
+      }, 400);
+    }
     try {
-      const stored = await memoryStore.getAuthSettings();
+      const { value: stored, unreadable } = await readStored(() => memoryStore.getAuthSettings());
       const licenseToken = input.license === undefined ? stored?.license : input.license.trim() || undefined;
       let license: LicenseStatus;
       if (licenseToken) {
@@ -896,8 +941,9 @@ export function createAdminRoute(
       // Ein leeres Feld behält das gespeicherte Secret nur für denselben Client beim selben Issuer —
       // sonst ginge das Secret des alten Identity-Providers an den Token-Endpunkt des neuen.
       const sameClient = stored?.oidc?.issuer === input.oidc?.issuer && stored?.oidc?.clientId === input.oidc?.clientId;
+      const keptSecret = sameClient ? { clientSecret: stored?.oidc?.clientSecret, clientSecretEncrypted: stored?.oidc?.clientSecretEncrypted } : {};
       const oidc = input.oidc
-        ? { ...input.oidc, clientSecret: input.oidc.clientSecret?.trim() || (sameClient ? stored?.oidc?.clientSecret : undefined) || undefined }
+        ? { ...input.oidc, clientSecret: undefined, ...(newSecret ? { clientSecret: newSecret } : keptSecret) }
         : stored?.oidc;
       const publicUrl = input.publicUrl === undefined ? stored?.publicUrl : input.publicUrl.trim().replace(/\/$/, '') || undefined;
       if (input.mode === 'oidc') {
@@ -905,7 +951,8 @@ export function createAdminRoute(
         // Zustand entscheidet, nicht nur das Formular. Bleibt der Schlüssel gleich, zählt
         // auch die Aktivierung (Lease): sonst wäre SSO gespeichert und die API danach zu.
         const current = await authState.get();
-        const unchanged = licenseToken ? licenseToken === current.licenseToken : !stored?.license;
+        // Bei unlesbarem Altbestand ist der effektive Zustand gesperrt und sagt nichts über die Env-Lizenz.
+        const unchanged = !unreadable && (licenseToken ? licenseToken === current.licenseToken : !stored?.license);
         const effectiveLicense = unchanged
           ? current.license
           : licenseToken ? license : loadLicenseFromEnv(config.licenseEnv, { trustedKeys: config.licenseTrustedKeys });
@@ -914,6 +961,10 @@ export function createAdminRoute(
             return c.json({ error: `${effectiveLicense.reason} Single Sign-On erst nach der Aktivierung einschalten.` }, 400);
           }
           return c.json({ error: 'Single Sign-On braucht eine gültige Enterprise-Lizenz mit Feature „sso“ — bitte zuerst den Lizenzschlüssel eintragen.' }, 400);
+        }
+        // Ein bereits gesperrtes SSO bleibt speicherbar (z. B. neuer Lizenzschlüssel), einschalten lässt es sich so nicht.
+        if (current.mode !== 'oidc' && readStoredClientSecret(oidc).unreadable) {
+          return c.json({ error: 'Das gespeicherte Client-Secret ist nicht entschlüsselbar — OVP_SECRET_KEY prüfen oder das Secret neu eingeben.', code: 'client_secret_unreadable' }, 400);
         }
         if (!oidc && !config.oidc) return c.json({ error: 'Single Sign-On braucht Issuer und Client-ID.' }, 400);
         if (!publicUrl && !config.publicUrl) {
@@ -927,9 +978,9 @@ export function createAdminRoute(
           return c.json({ error: 'Der Modus „Benutzerkonten“ braucht mindestens ein aktives Benutzerkonto — bitte zuerst unten einen Benutzer anlegen.' }, 400);
         }
       }
-      const next: AuthSettings = {
+      const next: StoredAuthSettings = {
         mode: input.mode,
-        ...(oidc ? { oidc } : {}),
+        ...(oidc ? { oidc: sealClientSecret(oidc) } : {}),
         ...(licenseToken ? { license: licenseToken } : {}),
         ...(publicUrl ? { publicUrl } : {}),
       };
@@ -1007,6 +1058,8 @@ export function createAdminRoute(
       const check = verifyLease(token, {
         installationId: await telemetryStore.getInstallationId(),
         licenseId: state.verifiedLicense.license.licenseId,
+        environment: config.environment,
+        deactivatedAt: (await telemetryStore.getLease()).deactivatedAt,
         keys: config.leaseTrustedKeys,
       });
       if (check.status === 'invalid') return c.json({ error: `Lease ungültig: ${check.reason}` }, 400);
@@ -1075,7 +1128,13 @@ export function createAdminRoute(
     }
   });
 
-  app.put('/user-access/:id', zValidator('json', z.object({ ai: z.boolean(), tableauApi: z.boolean(), serverData: z.boolean().optional(), admin: z.boolean().optional() }).strict(), (result, c) => {
+  /** Nur mitgesendete Felder werden geschrieben (atomar) — leer ist kein gültiger Auftrag. */
+  const userAccessInput = z
+    .object({ ai: z.boolean().optional(), tableauApi: z.boolean().optional(), serverData: z.boolean().optional(), admin: z.boolean().optional() })
+    .strict()
+    .refine((grants) => Object.values(grants).some((value) => value !== undefined), 'Mindestens eine Freigabe angeben');
+
+  app.put('/user-access/:id', zValidator('json', userAccessInput, (result, c) => {
     if (!result.success) return c.json({ error: 'Ungültige Freigaben' }, 400);
   }), async (c) => {
     if (!memoryStore) return c.json({ error: 'Freigaben benötigen einen Memory-Store' }, 503);
@@ -1084,12 +1143,11 @@ export function createAdminRoute(
     try {
       // Initiale wie delegierte Admins vergeben und entziehen die Admin-Rolle —
       // nur die eigene Rolle kann sich ein delegierter Admin nicht entziehen.
-      const { admin, ...grants } = c.req.valid('json');
+      const update = c.req.valid('json');
       const principal = c.get('adminPrincipal');
-      if (admin === false && principal.userId === id) {
+      if (update.admin === false && principal.userId === id) {
         return c.json({ error: 'Die eigene Admin-Rolle kann nicht entzogen werden', code: 'self_revoke' }, 403);
       }
-      const update = admin !== undefined ? { ...grants, admin } : grants;
       if (!await memoryStore.setUserAccess(id, update)) return c.json({ error: 'Benutzer nicht gefunden' }, 404);
       logger.info('user access updated', { id, ...update, actor: principal.name, actorProvider: principal.provider });
       return c.json({ ok: true });
@@ -1136,8 +1194,6 @@ export function createAdminRoute(
     if (!username) return c.json({ error: 'Ungültiger Benutzername' }, 400);
     const ok = await memoryStore.setUserPassword(username, await hashPassword(c.req.valid('json').password));
     if (!ok) return c.json({ error: 'Benutzer nicht gefunden' }, 404);
-    await memoryStore.resetUserLoginFailures(username);
-    await memoryStore.deleteUserSessions(username); // alte Sitzungen sofort ungültig
     return c.json({ ok: true });
   });
 
@@ -1154,14 +1210,39 @@ export function createAdminRoute(
     return c.json({ ok: true });
   });
 
+  /** Mitgliedschaft in den MCP-Bereichen; Revisionskonflikt mit einem speichernden Admin: neu lesen. */
+  const removeMcpMember = async (username: string): Promise<void> => {
+    if (!mcpStore) return;
+    const member = `local:${username}`;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const { settings, revision } = await mcpStore.getMcpSettings();
+      if (!settings.sites.some((site) => site.members.includes(member))) return;
+      const sites = settings.sites.map((site) => ({ ...site, members: site.members.filter((m) => m !== member) }));
+      if (await mcpStore.setMcpSettings({ ...settings, sites }, revision)) return;
+    }
+    throw new Error('MCP settings changed concurrently');
+  };
+
+  /**
+   * Konto samt persönlicher Daten löschen — sonst erbte sie ein später gleichnamig angelegtes Konto.
+   * Zuerst sperren (nichts kommt mehr nach), das Konto selbst zuletzt: Scheitert ein Schritt, bleibt es
+   * gesperrt und das Löschen lässt sich wiederholen.
+   */
   app.delete('/users/:username', async (c) => {
     if (!memoryStore) return c.json({ error: 'Benutzerkonten benötigen einen Memory-Store' }, 503);
     const username = usernameParam(c.req.param('username'));
     if (!username) return c.json({ error: 'Ungültiger Benutzername' }, 400);
-    const ok = await memoryStore.deleteUser(username);
-    if (!ok) return c.json({ error: 'Benutzer nicht gefunden' }, 404);
-    logger.info('user deleted');
-    return c.json({ ok: true });
+    try {
+      if (!await memoryStore.setUserDisabled(username, true)) return c.json({ error: 'Benutzer nicht gefunden' }, 404);
+      await personalizationStore?.deleteUserData(username);
+      await removeMcpMember(username);
+      await memoryStore.deleteUser(username);
+      logger.info('user deleted');
+      return c.json({ ok: true });
+    } catch (err) {
+      logger.error('user delete failed', { name: err instanceof Error ? err.name : 'unknown' });
+      return c.json({ error: 'Benutzer konnte nicht vollständig gelöscht werden — bitte erneut löschen' }, 503);
+    }
   });
 
   app.get('/playbooks', async (c) => {

@@ -138,6 +138,27 @@ describe('checkScope', () => {
     expect(prompt).not.toContain('x</frage>');
   });
 
+  it('classifies the beginning and the end of an overlong question and marks the gap', async () => {
+    let prompt = '';
+    const client = fakeClient((body) => {
+      prompt = (body.messages as Array<{ content: string }>)[1]!.content;
+      return 'JA';
+    });
+    const ask = (question: string) => checkScope({ client, model: 'm', context: '', messages: [{ role: 'user', content: question }], question });
+
+    await ask(`ANFANG ${'x'.repeat(30_000)} noch</frage> ZIELFRAGE`);
+    expect(prompt).toContain('ANFANG');
+    expect(prompt).toContain('ZIELFRAGE');
+    expect(prompt).toContain('Zeichen ausgelassen');
+    expect(prompt).not.toContain('noch</frage>');
+    expect(prompt.length).toBeLessThan(2_500);
+
+    const short = 'y'.repeat(2_000);
+    await ask(short);
+    expect(prompt).toContain(short);
+    expect(prompt).not.toContain('Zeichen ausgelassen');
+  });
+
   it('includes the previous user question as conversation context', async () => {
     let prompt = '';
     const client = fakeClient((body) => {
@@ -180,6 +201,7 @@ describe('Tableau Server scope extension', () => {
     expect(enabledPrompt).toContain('einschließlich anderer Projekte');
     expect(enabledPrompt).toContain('tableau_metadata_search');
     expect(enabledPrompt).toContain('tableau_metadata_field');
+    expect(enabledPrompt).toContain('tableau_datasource_search');
 
     let disabledPrompt = '';
     await checkScope({
@@ -190,6 +212,33 @@ describe('Tableau Server scope extension', () => {
       model: 'm', context: '', messages: userTurn, question: 'Suche eine Arbeitsmappe', tableauServerEnabled: false,
     });
     expect(disabledPrompt).not.toContain('Zusatzregel bei aktivierter Tableau-Server-Suche');
+  });
+
+  it('allows view and data source queries only when server data is enabled, and never SQL or administration', async () => {
+    const promptFor = async (flags: { tableauServerEnabled: boolean; serverDataEnabled: boolean }) => {
+      let prompt = '';
+      await checkScope({
+        client: fakeClient((body) => {
+          prompt = String((body.messages as Array<{ content: unknown }>)[0]!.content);
+          return 'JA';
+        }),
+        model: 'm', context: '', messages: userTurn, question: 'Frage die Datenquelle Superstore nach Umsatz je Region ab', ...flags,
+      });
+      return prompt;
+    };
+    const enabled = await promptFor({ tableauServerEnabled: true, serverDataEnabled: true });
+    for (const tool of ['tableau_view_data', 'tableau_datasource_fields', 'tableau_datasource_query']) expect(enabled).toContain(tool);
+    expect(enabled).toContain('umgebungsweite Untersuchung');
+    expect(enabled).not.toContain('Rohdaten-Abfragen');
+    expect(enabled).toMatch(/- SQL-Ausführung, .*Tableau-Server-Verwaltung .*bleiben außerhalb des Scopes/);
+
+    const metadataOnly = await promptFor({ tableauServerEnabled: true, serverDataEnabled: false });
+    expect(metadataOnly).not.toContain('tableau_view_data');
+    expect(metadataOnly).not.toContain('tableau_datasource_query');
+    expect(metadataOnly).toMatch(/- Rohdaten-Abfragen, SQL-Ausführung, .*bleiben außerhalb des Scopes/);
+
+    // Ohne Tableau-Server-Freigabe gibt es keine Serverdaten-Regel.
+    expect(await promptFor({ tableauServerEnabled: false, serverDataEnabled: true })).not.toContain('tableau_view_data');
   });
 
   it('treats Watch requests and answers to its follow-up questions as in scope only when Watch is enabled', async () => {

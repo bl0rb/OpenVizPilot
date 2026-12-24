@@ -27,13 +27,13 @@ function setup(licensed = false) {
 describe('Tableau routes in the assembled app', () => {
   it('requires admin authorization for every configuration operation', async () => {
     const app = setup();
-    for (const [path, method] of [['', 'GET'], ['', 'PUT'], ['', 'DELETE'], ['/check', 'POST']]) {
+    for (const [path, method] of [['', 'GET'], ['', 'PUT'], ['', 'DELETE'], ['/check', 'POST'], ['/eas-key/replace', 'POST']]) {
       const response = await app.request(`/api/admin/tableau-server${path}`, { method });
       expect(response.status).toBe(401);
     }
     const response = await app.request('/api/admin/tableau-server', { headers: { authorization: 'Bearer test-admin' } });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ config: null, revision: null, licensed: false, oidcReady: false, eas: null, workbookBrowserInstalled: false, secretKeyConfigured: false });
+    expect(await response.json()).toEqual({ config: null, revision: null, licensed: false, oidcReady: false, eas: null, easKeyUnreadable: false, workbookBrowserInstalled: false, secretKeyConfigured: false });
   });
 
   it('requires personal approval in addition to license entitlement', async () => {

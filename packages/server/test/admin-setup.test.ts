@@ -102,16 +102,22 @@ describe('sqlite admin account/session store', () => {
     await store.close();
   });
 
-  it('counts failed logins atomically, restarts after the window, resets and locks', async () => {
+  it('reserves login attempts atomically, restarts after the window, locks on the last one and resets', async () => {
     const store = createSqliteMemoryStore(openSqliteDatabase(tmpDbPath()), createLogger('error'));
     await store.createAdminAccount('hash');
-    const window = 1000;
-    expect(await store.registerFailedAdminLogin(10_000, window)).toBe(1);
-    expect(await store.registerFailedAdminLogin(10_100, window)).toBe(2);
+    const reserve = (now: number) => store.reserveAdminLoginAttempt(now, 1000, 3, now + 5000);
+    expect(await reserve(10_000)).toBe(1);
+    expect(await reserve(10_100)).toBe(2);
     // Fenster abgelaufen → Zähler startet neu bei 1.
-    expect(await store.registerFailedAdminLogin(20_000, window)).toBe(1);
-    await store.lockAdminAccount(99_999);
-    expect((await store.getAdminAccount())?.lockedUntil).toBe(99_999);
+    expect(await reserve(20_000)).toBe(1);
+    expect(await reserve(20_001)).toBe(2);
+    // Der letzte erlaubte Versuch sperrt sofort — nicht erst nach der Passwortprüfung.
+    expect(await reserve(20_002)).toBe(3);
+    expect((await store.getAdminAccount())?.lockedUntil).toBe(25_002);
+    expect(await reserve(20_003)).toBeNull();
+    // Sperre abgelaufen → neue Serie, auch wenn das Fenster noch liefe.
+    expect(await store.reserveAdminLoginAttempt(25_002, 60_000, 3, 90_000)).toBe(1);
+    expect((await store.getAdminAccount())?.lockedUntil).toBeNull();
     await store.resetAdminLoginFailures();
     const account = await store.getAdminAccount();
     expect(account?.failedCount).toBe(0);
@@ -234,6 +240,30 @@ describe('first-run admin setup (password mode)', () => {
     expect(results.every((r) => r.status === 401 || r.status === 429)).toBe(true);
     // Danach ist das Konto gesperrt — auch für das korrekte Passwort.
     expect((await app.request('/api/admin/login', json({ password: GOOD_PASSWORD }))).status).toBe(429);
+  });
+
+  it('rejects the correct password at the end of a parallel burst', async () => {
+    const { app } = createApp(passwordModeConfig());
+    await app.request('/api/admin/setup', json({ password: GOOD_PASSWORD }));
+
+    const statuses = (await Promise.all([
+      ...Array.from({ length: 20 }, () => app.request('/api/admin/login', json({ password: 'falsch-falsch' }))),
+      app.request('/api/admin/login', json({ password: GOOD_PASSWORD })),
+    ])).map((r) => r.status);
+    expect(statuses.at(-1)).toBe(429);
+    // Nur die erlaubten Versuche wurden überhaupt geprüft.
+    expect(statuses.filter((status) => status === 401)).toHaveLength(5);
+  });
+
+  it('does not lock an admin who signs in repeatedly, and a success clears earlier failures', async () => {
+    const { app } = createApp(passwordModeConfig());
+    await app.request('/api/admin/setup', json({ password: GOOD_PASSWORD }));
+    for (let round = 0; round < 2; round += 1) {
+      for (let i = 0; i < 4; i += 1) expect((await app.request('/api/admin/login', json({ password: 'falsch-falsch' }))).status).toBe(401);
+      // Fünfter Versuch, aber richtig: hebt die mitgesetzte Sperre wieder auf.
+      expect((await app.request('/api/admin/login', json({ password: GOOD_PASSWORD }))).status).toBe(200);
+    }
+    for (let i = 0; i < 7; i += 1) expect((await app.request('/api/admin/login', json({ password: GOOD_PASSWORD }))).status).toBe(200);
   });
 
   it('keeps setup/login disabled in token mode', async () => {

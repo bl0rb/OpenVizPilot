@@ -10,6 +10,8 @@ export async function* streamChat(
   request: ChatRequest,
   signal: AbortSignal,
   apiToken?: string,
+  /** Der Server hat die Anfrage angenommen, der Antwort-Stream beginnt. */
+  onAccepted?: () => void,
 ): AsyncGenerator<ParsedSSEEvent> {
   const base = backendUrl.replace(/\/$/, '');
   const res = await fetch(`${base}/api/chat`, {
@@ -42,6 +44,7 @@ export async function* streamChat(
   if (!res.body) {
     throw new Error(t('app.chat.emptyResponse'));
   }
+  onAccepted?.();
 
   yield* parseSSEStream(res.body);
 }

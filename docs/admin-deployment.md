@@ -227,7 +227,7 @@ Zusätzlich zur THEMEN-SCOPE-Regel im System-Prompt prüft die Middleware standa
 
 - Logs der Middleware enthalten nur Metadaten; Log-Level über `OVP_LOG_LEVEL`.
 - Modell-Angebot für Nutzer über den **Modell-Katalog der Admin-UI** steuern (empfohlen: sprechende Anzeigenamen) oder über `OVP_MODEL_ALLOWLIST` einschränken; der Katalog übersteuert die Allowlist. Leer (beides) = alles, was der Endpunkt meldet.
-- Updates: `helm upgrade … --version <neu> -f my-values.yaml` — nicht `--reuse-values`: Damit fehlen die Standardwerte neuer Chart-Optionen, und das Rendern kann abbrechen (ab Helm 3.14 geht `--reset-then-reuse-values`). Die .trex-URL bleibt stabil, am Safelist-Eintrag ändert sich nichts.
+- Updates: `helm upgrade … --version <neu> -f my-values.yaml` — nicht `--reuse-values`: Damit fehlen die Standardwerte neuer Chart-Optionen, und das Rendern kann abbrechen (ab Helm 3.14 geht `--reset-then-reuse-values`). Seit 1.15.0 bekommt der Pod `oidc.clientSecretSecret` in jedem Anmeldemodus: Existiert das genannte Kubernetes-Secret nicht mehr, startet er nicht (`CreateContainerConfigError`) — den Eintrag dann aus den Werten entfernen. Die .trex-URL bleibt stabil, am Safelist-Eintrag ändert sich nichts.
 - Beim Rollout nimmt der alte Pod noch `shutdown.preStopSeconds` (Default 5) Anfragen an, bis Service und Ingress ihn ausgetragen haben; bei einem ALB mit `target-type: ip` eher 15 setzen. Danach haben laufende Antworten `shutdown.timeoutSeconds` (Default 25). Ohne Helm steuert `OVP_SHUTDOWN_TIMEOUT_SECONDS` die Frist (Default 8, passend zu Dockers 10 s); für längere Fristen auch `stop_grace_period` in Compose bzw. `docker stop -t` erhöhen.
 
 ## Umbenannte Variablen

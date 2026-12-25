@@ -11,6 +11,8 @@ import { describe, expect, it, vi } from 'vitest';
 const captured: Array<{ backendUrl: string; request: Record<string, unknown>; apiToken?: string }> = [];
 /** true = der nächste gemockte Stream bricht mit einem retryable error ab. */
 let failNext = false;
+/** true = die nächste Anfrage scheitert, bevor der Server sie annimmt (401, 503, offline). */
+let refuseNext = false;
 let mixedToolsNext = false;
 /**
  * true = der Stream liefert in JEDER Runde einen Tool-Call, solange
@@ -33,8 +35,13 @@ const loopCall = { id: 'loop-call', type: 'function', function: { name: 'get_fil
 
 vi.mock('../src/chat/sse-client', () => ({
   // eslint-disable-next-line @typescript-eslint/require-await
-  async *streamChat(backendUrl: string, request: Record<string, unknown>, _signal: AbortSignal, apiToken?: string) {
+  async *streamChat(backendUrl: string, request: Record<string, unknown>, _signal: AbortSignal, apiToken?: string, onAccepted?: () => void) {
     captured.push({ backendUrl, request, apiToken });
+    if (refuseNext) {
+      refuseNext = false;
+      throw new Error('HTTP 503');
+    }
+    onAccepted?.();
     if (failNext) {
       failNext = false;
       yield { event: 'error', data: { message: 'kaputt', source: 'upstream', retryable: true } };
@@ -289,11 +296,89 @@ describe('ChatSession request contract', () => {
   });
 });
 
-describe('ChatSession after an interrupted or failed tool', () => {
-  /** Wie die serverseitigen Tableau-Tools: wirft beim Abbruch, statt ein Ergebnis zu liefern. */
-  const throwsOnAbort = (_call: unknown, _approval: unknown, signal?: AbortSignal) =>
-    new Promise<string>((_resolve, reject) => signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+/** Wie die serverseitigen Tableau-Tools: wirft beim Abbruch, statt ein Ergebnis zu liefern. */
+const throwsOnAbort = (_call: unknown, _approval: unknown, signal?: AbortSignal) =>
+  new Promise<string>((_resolve, reject) => signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
 
+describe('ChatSession before the question reached the server', () => {
+  const deps = { backendUrl: '', getContext: async () => '# ctx', executeTool: async () => 'unused' };
+
+  it('counts the question on the retry when the first attempt was refused, and only once after that', async () => {
+    captured.length = 0;
+    const session = new ChatSession();
+    refuseNext = true;
+    await session.runTurn('Frage', deps, callbacks());
+    failNext = true;
+    await session.runTurn(null, deps, callbacks());
+    await session.runTurn(null, deps, callbacks());
+    expect(captured.map(({ request }) => request.retry)).toEqual([undefined, undefined, true]);
+    // Die nächste Frage beginnt von vorn.
+    refuseNext = true;
+    await session.runTurn('Frage 2', deps, callbacks());
+    await session.runTurn(null, deps, callbacks());
+    expect(captured.at(-1)!.request.retry).toBeUndefined();
+  });
+
+  it('drops a question the person stopped while the dashboard was still being read, but keeps an interrupted one', async () => {
+    for (const [options, expected] of [[{ dropUnsent: true }, ['Korrigiert']], [{}, ['Falsch', 'Korrigiert']]] as const) {
+      captured.length = 0;
+      const session = new ChatSession();
+      let ready = (_context: string) => undefined as void;
+      const pending = session.runTurn('Falsch', { ...deps, getContext: () => new Promise<string>((resolve) => { ready = resolve; }) }, callbacks());
+      session.stop(options);
+      ready('# ctx');
+      await pending;
+      await session.runTurn('Korrigiert', deps, callbacks());
+      expect((captured[0]!.request.messages as History).map((m) => m.content)).toEqual(expected);
+    }
+  });
+
+  it('does not count an earlier question again after a newer one was dropped before sending', async () => {
+    captured.length = 0;
+    const session = new ChatSession();
+    failNext = true;
+    await session.runTurn('Frage A', deps, callbacks());
+    const pending = session.runTurn('Frage B', deps, callbacks());
+    session.stop({ dropUnsent: true });
+    await pending;
+    await session.runTurn(null, deps, callbacks());
+    expect(captured.at(-1)!.request).toMatchObject({ retry: true, messages: [{ role: 'user', content: 'Frage A' }] });
+  });
+
+  it('keeps a question that a retry has already sent, even if the first attempt still hangs in the dashboard context', async () => {
+    captured.length = 0;
+    const session = new ChatSession();
+    void session.runTurn('Frage', { ...deps, getContext: () => new Promise<string>(() => undefined) }, callbacks());
+    session.stop();
+    mixedToolsNext = true;
+    const cb = callbacks();
+    const retry = session.runTurn(null, { ...deps, executeTool: throwsOnAbort }, cb);
+    await vi.waitFor(() => expect(cb.onToolRun).toHaveBeenCalled());
+    session.stop({ dropUnsent: true });
+    await retry;
+    expect((session.messages as History)[0]).toEqual({ role: 'user', content: 'Frage' });
+    // Auch solange die Antwort auf den Retry noch aussteht.
+    const waiting = new ChatSession();
+    void waiting.runTurn('Frage 2', { ...deps, getContext: () => new Promise<string>(() => undefined) }, callbacks());
+    waiting.stop();
+    const second = waiting.runTurn(null, deps, { ...callbacks(), onAssistantDelta: () => { waiting.stop({ dropUnsent: true }); } });
+    await second;
+    expect(waiting.messages).toEqual([{ role: 'user', content: 'Frage 2' }]);
+  });
+
+  it('keeps the question when a retry is stopped while the dashboard is being read', async () => {
+    captured.length = 0;
+    const session = new ChatSession();
+    await session.runTurn('Frage', { ...deps, getContext: async () => { throw new Error('Kontext nicht lesbar'); } }, callbacks());
+    const pending = session.runTurn(null, deps, callbacks());
+    session.stop({ dropUnsent: true });
+    await pending;
+    await session.runTurn(null, deps, callbacks());
+    expect(captured[0]!.request.messages).toEqual([{ role: 'user', content: 'Frage' }]);
+  });
+});
+
+describe('ChatSession after an interrupted or failed tool', () => {
   it('completes the tool pairs when the tool throws on stop, so the next question is valid', async () => {
     captured.length = 0;
     mixedToolsNext = true;
@@ -312,6 +397,9 @@ describe('ChatSession after an interrupted or failed tool', () => {
     await session.runTurn('Frage 2', { backendUrl: '', getContext: async () => '# ctx', executeTool }, callbacks());
     const messages = captured.at(-1)!.request.messages as History;
     expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'tool', 'user']);
+    // Auch ein Ausfall bricht so ab: Das Modell darf daraus keine Ablehnung durch die Person lesen.
+    for (const tool of messages.filter((m) => m.role === 'tool')) expect(tool.content).toMatch(/erneut ausführen/);
+    expect(JSON.stringify(messages)).not.toContain('Benutzer');
     expect(unansweredCalls(messages)).toEqual([]);
   });
 

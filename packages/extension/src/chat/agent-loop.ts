@@ -106,11 +106,26 @@ export class ChatSession {
   messages: ChatMessage[] = [];
   private abortController: AbortController | null = null;
   running = false;
+  /**
+   * Frage des laufenden Turns, solange noch der Dashboard-Kontext gelesen wird — bis dahin ging sie nicht ans
+   * Modell. `previousCounted` gehört zur Frage davor: Wird diese hier verworfen, lässt sich jene noch wiederholen.
+   */
+  private unsentQuestion: { message: ChatMessage; previousCounted: boolean } | null = null;
+  /** Der Server hat die aktuelle Frage angenommen und damit in der Statistik gezählt. */
+  private questionCounted = false;
 
-  /** Bricht den laufenden Turn ab; true nur, wenn wirklich einer lief und noch nicht abgebrochen war. */
-  stop(): boolean {
+  /**
+   * Bricht den laufenden Turn ab; true nur, wenn wirklich einer lief und noch nicht abgebrochen war.
+   * `dropUnsent`: Die Person hat selbst gestoppt — eine noch nicht gesendete Frage ginge sonst mit der
+   * nächsten zusammen ans Modell. Bei einer Unterbrechung bleibt sie für „Erneut versuchen“ stehen.
+   */
+  stop(options: { dropUnsent?: boolean } = {}): boolean {
     const active = this.running && this.abortController?.signal.aborted === false;
     this.abortController?.abort();
+    if (active && options.dropUnsent && this.unsentQuestion && this.messages.at(-1) === this.unsentQuestion.message) {
+      this.messages.pop();
+      this.questionCounted = this.unsentQuestion.previousCounted;
+    }
     return active;
   }
 
@@ -137,14 +152,24 @@ export class ChatSession {
     this.abortController = abort;
     this.running = true;
     const messages = this.messages;
+    const question: ChatMessage | null = userText === null ? null : { role: 'user', content: userText.slice(0, MAX_MESSAGE_CHARS) };
+    const questionLeftBehind = () => {
+      if (question && this.unsentQuestion?.message === question) this.unsentQuestion = null;
+    };
+
+    // Hängt ein überholter Turn noch im Kontext, gehört seine Frage jetzt zu diesem hier.
+    this.unsentQuestion = null;
 
     try {
       // Vor dem ersten await: Scheitert der Kontext oder bricht der Turn dort ab,
       // braucht "Erneut versuchen" die Frage bereits in der Historie.
-      if (userText !== null) {
-        messages.push({ role: 'user', content: userText.slice(0, MAX_MESSAGE_CHARS) });
+      if (question) {
+        messages.push(question);
+        this.unsentQuestion = { message: question, previousCounted: this.questionCounted };
+        this.questionCounted = false;
       }
       const context = await deps.getContext();
+      questionLeftBehind();
       if (abort.signal.aborted) return;
 
       let toolChoice: 'auto' | 'none' = 'auto';
@@ -166,8 +191,9 @@ export class ChatSession {
           registrationKey: deps.registrationKey,
           mode: deps.mode,
           // Nur beim Retry nach Fehler (userText === null) — sonst zählte
-          // die Statistik dieselbe Frage doppelt.
-          ...(userText === null && round === 1 ? { retry: true } : {}),
+          // die Statistik dieselbe Frage doppelt. Kam der erste Versuch nie
+          // beim Zähler an (401, 503, offline), zählt sie erst jetzt.
+          ...(userText === null && round === 1 && this.questionCounted ? { retry: true } : {}),
         };
         // 100 Bytes für toolChoice und die Klammerung der Nachrichten.
         const messageBytes = MAX_REQUEST_BYTES - jsonBytes(base) - 100;
@@ -188,7 +214,10 @@ export class ChatSession {
             messages: shortenToolResults(trimHistory(messages), messageBytes),
             toolChoice,
           };
-          for await (const ev of streamChat(deps.backendUrl, request, abort.signal, deps.apiToken)) {
+          const onAccepted = () => {
+            if (!abort.signal.aborted) this.questionCounted = true;
+          };
+          for await (const ev of streamChat(deps.backendUrl, request, abort.signal, deps.apiToken, onAccepted)) {
             if (abort.signal.aborted) return;
             switch (ev.event) {
               case 'delta':
@@ -299,6 +328,7 @@ export class ChatSession {
         cb.onError(err instanceof Error ? err.message : String(err), true);
       }
     } finally {
+      questionLeftBehind();
       // Nur der noch aktuelle Turn darf den Session-Zustand zurücksetzen —
       // sonst schaltet ein überholter Turn den Nachfolger auf "nicht laufend".
       if (this.abortController === abort) {
@@ -309,7 +339,8 @@ export class ChatSession {
   }
 }
 
-const TOOL_ABORTED_RESULT = 'Tool-Ausführung durch den Benutzer abgebrochen.';
+/** Neutral, denn auch ein Ausfall bricht ab: „durch den Benutzer“ hielte das Modell beim Retry von der Abfrage ab. */
+const TOOL_ABORTED_RESULT = 'Tool-Ausführung abgebrochen, kein Ergebnis. Bei Bedarf erneut ausführen.';
 
 function jsonBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).length;

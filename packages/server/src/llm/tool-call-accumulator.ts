@@ -66,6 +66,11 @@ export class ToolCallAccumulator {
     return this.byIndex.size;
   }
 
+  /** Mindestens ein Call kam ganz ohne Argumente an, nicht einmal mit einem leeren Objekt. */
+  get hasEmptyArguments(): boolean {
+    return [...this.byIndex.values()].some((entry) => entry.arguments.trim() === '');
+  }
+
   finish(): AccumulatorResult {
     // Die Limits des Request-Schemas (shared/schemas.ts) hier an der
     // Emissionsstelle durchsetzen — sonst emittiert der Server tool_calls,

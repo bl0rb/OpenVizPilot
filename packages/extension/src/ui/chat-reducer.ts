@@ -40,14 +40,17 @@ export function reducer(items: ChatItem[], action: Action): ChatItem[] {
       // Chips einer früheren Antwort verschwinden, sobald eine neue Runde
       // läuft (gilt auch für Retry, der keine 'user'-Action dispatcht).
       const cleaned = finalizeStreaming(items).filter((i) => i.kind !== 'suggestions');
-      const last = cleaned[cleaned.length - 1];
+      // Hinweise dahinter überspringen: „Budget erreicht“ kann noch vor dem Start der Runde kommen.
+      let lastIndex = cleaned.length - 1;
+      while (cleaned[lastIndex]?.kind === 'notice') lastIndex--;
+      const last = cleaned[lastIndex];
       if (last?.kind === 'error' && last.retryable) {
         // Kein 'user' seit diesem Fehler dazwischen → dieser Start ist der
         // Retry genau dieses Fehlers. Eintrag umschalten statt ihn stehen zu
         // lassen, sonst wirkt ein späterer Erfolg neben einem alten Fehler
         // widersprüchlich (siehe UI-Review P1-5).
         const updated = [...cleaned];
-        updated[updated.length - 1] = { ...last, text: t('message.retrying'), retryable: false, retrying: true };
+        updated[lastIndex] = { ...last, text: t('message.retrying'), retryable: false, retrying: true };
         return [...updated, { kind: 'assistant', id: nextId++, text: '', streaming: true }];
       }
       // Neue Frage: ein noch anzeigter Fehler ist jetzt historisch — sein

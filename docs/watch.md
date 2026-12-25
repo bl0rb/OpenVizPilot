@@ -26,7 +26,9 @@ Jeder einzelne Lauf prüft erneut:
 Scheitert eine Hürde, wird die Regel automatisch deaktiviert (`enabled=false`) mit einem
 Klartext-Grund (z. B. „Freigabe ‚Serverdaten‘ wurde entzogen“) — es erfolgt keine weitere
 Zustellung, bis jemand die Regel manuell wieder aktiviert (und die Hürde behoben ist). Lizenz,
-Freigaben und Einwilligung werden auch vor jeder Zustellwiederholung geprüft.
+Freigaben und Einwilligung werden auch vor jeder Zustellwiederholung geprüft. Lässt sich der
+Lizenzstatus nur gerade nicht lesen (Datenbank, gespeicherte Einstellungen, Lizenzdatei), bleiben Regeln
+und offene Zustellungen stehen und laufen weiter, sobald er wieder lesbar ist.
 
 Gelesen wird mit dem gespeicherten Tableau-Benutzernamen der Person. Er wird bei jedem ihrer
 angemeldeten Watch-Aufrufe (Regeln öffnen, ändern, testen) aus dem Username-Claim erneuert; fehlt der
@@ -109,7 +111,8 @@ Rohzeilen der View.
 
 Zustellung erfolgt mit bis zu vier Versuchen (drei Wiederholungen mit Backoff 1/5/15 Minuten);
 scheitern alle, gilt der Alert als `failed`. Wird eine Regel zwischenzeitlich deaktiviert oder
-gelöscht, werden offene Zustellungen verworfen (`failed`, Text gelöscht). Bei erfolgreicher Zustellung wird der Alert-Text sofort gelöscht.
+gelöscht, werden offene Zustellungen verworfen (`failed`, Text gelöscht). Kam zum offenen Alarm
+keine einzige Meldung an, beginnt die Regel beim Wiedereinschalten neu und meldet eine noch verletzte Bedingung sofort. Bei erfolgreicher Zustellung wird der Alert-Text sofort gelöscht.
 
 ## Was gespeichert wird — und wie lange
 

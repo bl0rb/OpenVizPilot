@@ -22,12 +22,13 @@ export interface EeFeatures {
 
 export const NO_EE_FEATURES: EeFeatures = { sso: false, memory: false, savedQueries: false, actions: false, watch: false, serverData: false, tableauServer: false };
 
-export async function fetchFeatures(baseUrl: string, apiToken?: string): Promise<EeFeatures> {
+/** null = Antwort unbekannt (offline, Fehlerstatus) — nicht dasselbe wie „keine Lizenz“. */
+export async function fetchFeatures(baseUrl: string, apiToken?: string): Promise<EeFeatures | null> {
   try {
     const res = await fetch(`${baseUrl}/api/features`, {
       headers: apiToken ? { authorization: `Bearer ${apiToken}` } : {},
     });
-    if (!res.ok) return NO_EE_FEATURES;
+    if (!res.ok) return null;
     const data = (await res.json()) as { features?: Partial<EeFeatures> };
     return {
       sso: data.features?.sso === true,
@@ -39,7 +40,6 @@ export async function fetchFeatures(baseUrl: string, apiToken?: string): Promise
       tableauServer: data.features?.tableauServer === true,
     };
   } catch {
-    // Nicht erreichbar: wie "keine Lizenz" behandeln — der Chat selbst läuft weiter.
-    return NO_EE_FEATURES;
+    return null;
   }
 }

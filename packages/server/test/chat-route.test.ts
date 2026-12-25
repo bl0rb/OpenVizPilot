@@ -341,6 +341,17 @@ describe.skipIf(EE_STUB)('POST /api/chat', () => {
     expect(toolRound.events[1]!.data).toMatchObject({ finishReason: 'tool_calls' });
   });
 
+  it('treats a stream cut right after the function name as broken instead of running the tool without arguments', async () => {
+    const call = (args: string, finish?: string) => [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'get_filters', arguments: args } }] }, ...(finish ? { finish_reason: finish } : {}) }] }];
+    nextResponse = { kind: 'sse', chunks: call(''), end: 'close' };
+    const cut = await postChat(validBody);
+    expect(cut.events.map((e) => e.event)).toEqual(['error']);
+    expect(cut.events[0]!.data).toMatchObject({ source: 'upstream', retryable: true });
+    // Mit Abschluss des Modells sind leere Argumente gültig: Tools ohne Parameter.
+    nextResponse = { kind: 'sse', chunks: call('', 'tool_calls') };
+    expect((await postChat(validBody)).events.map((e) => e.event)).toEqual(['tool_calls', 'done']);
+  });
+
   it.each([
     ['during the answer text', []],
     ['during fragmented tool arguments', [

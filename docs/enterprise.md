@@ -54,6 +54,9 @@ DROP TABLE IF EXISTS ee_watch_rules;
 -- Serverseitiger Datenzugriff: Einwilligungen und Protokoll (Pseudonyme)
 DROP TABLE IF EXISTS ee_datasource_consent;
 DROP TABLE IF EXISTS ee_server_data_audit;
+-- MCP: Bereichs-Mitgliedschaften je Person — ein später gleichnamiges Konto erbte sie sonst.
+-- Die Tabelle enthält auch Bereiche und Server; bei einer Rückkehr neu einrichten.
+DROP TABLE IF EXISTS ee_mcp;
 ```
 
 Vorhandene Aufbewahrungspflichten für das Protokoll vorher prüfen; Datenbank-Backups enthalten die Daten bis
@@ -76,8 +79,10 @@ MCP wird unter **MCP-Quellen (Enterprise)** in der Admin-UI eingerichtet. Es ben
 persönliche Anmeldung, explizite Bereichs-Mitgliedschaften und eine eigene `mcp`-Freigabe.
 Einrichtung, Secret-Referenzen und Grenzen der Site-Zuordnung: [MCP-Dokumentation](mcp.md).
 
-Ohne Anmeldung kann jeder, der die Middleware im Netz erreicht, `/api/chat` aufrufen — mit
-`OVP_API_AUTH_TOKEN` schützt nur ein geteiltes Geheimnis, das im Workbook liegt. Im OIDC-Modus meldet
+Ohne Anmeldung gibt es keine geprüfte Identität: Chat und Tableau-API bleiben gesperrt
+(`403 approval_required`), weil Freigaben immer an einer Person hängen. Auch `OVP_API_AUTH_TOKEN` ändert
+daran nichts — es schützt als geteiltes Geheimnis nur die übrigen `/api/*`-Aufrufe. Neben Single Sign-On
+gibt es dafür lokale Benutzerkonten (ohne Lizenz). Im OIDC-Modus meldet
 sich **jeder Anwender in der Extension** mit seinem Firmenkonto an; die Middleware verifiziert das
 ID-Token des Identity-Providers bei jedem Request und nutzt dessen `sub` als vertrauenswürdige
 Nutzer-ID für Memory, Präferenzen und Statistik (statt der client-asserted Tableau-ID).

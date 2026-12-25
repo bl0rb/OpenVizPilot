@@ -1217,6 +1217,15 @@ export const adminPageHtml = `<!doctype html>
     ids.forEach(function (id) { document.getElementById(id).disabled = false; });
   }
 
+  /**
+   * Vor dem Laden eines bearbeitbaren Bereichs aufrufen; die Rückgabe sagt nach der Antwort, ob dort
+   * inzwischen ungespeichert weitergearbeitet wurde — dann darf die Antwort die Eingaben nicht ersetzen.
+   */
+  function watchEdits(read, isDirty) {
+    var before = read();
+    return function () { return isDirty() && read() !== before; };
+  }
+
   /** Meldungsfeld eines Formular-Dialogs: <dialog id="x-dialog"> → <p id="x-banner">. */
   function dialogBanner(dialog) {
     return document.getElementById(dialog.id.replace(/-dialog$/, '-banner'));
@@ -1314,8 +1323,25 @@ export const adminPageHtml = `<!doctype html>
     app.style.display = 'block';
     selectAdminView(false);
     // Erst die Rolle, dann die Bereiche — nach 401/403 steht bereits das Gate.
-    loadMe().then(loadAll, function (error) { if (error.message !== 'unauthorized') loadAll(); });
+    loadMe().then(function () {
+      var identity = adminMe && JSON.stringify([adminMe.role, adminMe.name, adminMe.provider]);
+      if (identity && signedInAs && identity !== signedInAs) {
+        // Sitzung abgelaufen, jemand anderes meldet sich an: ungespeicherte Eingaben der vorigen Person verwerfen.
+        loggingOut = true;
+        location.reload();
+        return;
+      }
+      if (identity) signedInAs = identity;
+      else dropUserAccessRows();
+      loadAll();
+    }, function (error) {
+      if (error.message === 'unauthorized') return;
+      dropUserAccessRows();
+      loadAll();
+    });
   }
+  /** Zuletzt in diesem Tab angemeldete Identität (überdauert den Ablauf der Sitzung, nicht das Neuladen). */
+  var signedInAs = null;
 
   // Die Enterprise-Loader fehlen im Core-Build (ee-stub), daher typeof.
   function loadAll() {
@@ -1525,14 +1551,22 @@ export const adminPageHtml = `<!doctype html>
     return Boolean(llmFormKey.value) || llmFormUrl.value !== (llmState ? llmState.effective.baseUrl : '');
   }
 
+  function llmFormValues() { return { url: llmFormUrl.value, key: llmFormKey.value }; }
+
   function llmText(id, text) { document.getElementById(id).textContent = text; }
 
-  function loadLlmConfig() {
+  /**
+   * before: Stand des Formulars, den die Antwort ersetzen darf — nach dem Speichern der abgeschickte. Was
+   * danach getippt wurde, bleibt je Feld stehen; ein unberührtes Feld bekommt immer den neuen Wert.
+   */
+  function loadLlmConfig(before) {
+    before = before || llmFormValues();
     return adminFetch('/llm-endpoint')
       .then(function (res) { return res.json().then(function (data) { return { ok: res.ok, data: data }; }); })
       .then(function (result) {
         if (!result.ok) { showBanner(llmBanner, result.data.error || 'LLM-Einstellungen konnten nicht geladen werden.', 'error'); return; }
         var d = result.data;
+        var keepUrl = llmFormUrl.value !== before.url && llmFormUrl.value !== (llmState ? llmState.effective.baseUrl : '');
         llmState = d;
         var eff = d.effective;
         llmText('llm-base-url', eff.baseUrl);
@@ -1550,8 +1584,8 @@ export const adminPageHtml = `<!doctype html>
             + ' Adresse und API-Key neu speichern oder „Auf Env zurücksetzen“.', 'error');
         } else if (eff.blockedReason) showBanner(llmBanner, eff.blockedReason, 'error');
         else showBanner(llmBanner, '', 'info');
-        if (document.activeElement !== llmFormUrl) llmFormUrl.value = eff.baseUrl;
-        llmFormKey.value = '';
+        if (!keepUrl && document.activeElement !== llmFormUrl) llmFormUrl.value = eff.baseUrl;
+        if (llmFormKey.value === before.key) llmFormKey.value = '';
         document.getElementById('llm-reset').hidden = !d.stored;
         // Ein früheres Testergebnis kann zu einem anderen Endpunkt gehören.
         document.getElementById('llm-test-result').hidden = true;
@@ -1623,12 +1657,16 @@ export const adminPageHtml = `<!doctype html>
     var body = { baseUrl: url };
     if (llmFormKey.value.trim()) body.apiKey = llmFormKey.value.trim();
     if (!confirm('LLM-Endpunkt für alle Chats auf ' + url + ' umstellen?')) return;
+    var submitted = llmFormValues();
     adminFetch('/llm-endpoint', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
       .then(function (res) { return res.json().then(function (data) { return { ok: res.ok, data: data }; }); })
       .then(function (result) {
         if (!result.ok) { showBanner(llmBanner, result.data.error || 'Speichern fehlgeschlagen.', 'error'); return; }
-        return loadLlmConfig().then(function () {
-          showBanner(llmBanner, 'Gespeichert — alle Chats verwenden jetzt diesen Endpunkt.', 'ok');
+        return loadLlmConfig(submitted).then(function () {
+          var now = llmFormValues();
+          var typedSince = (now.key && now.key !== submitted.key) || (now.url !== submitted.url && llmFormIsDirty());
+          if (typedSince) showBanner(llmBanner, 'Gespeichert. Spätere Eingaben sind noch nicht gespeichert.', 'info');
+          else showBanner(llmBanner, 'Gespeichert — alle Chats verwenden jetzt diesen Endpunkt.', 'ok');
           loadLlmEndpoint();
         });
       })
@@ -1797,9 +1835,11 @@ export const adminPageHtml = `<!doctype html>
   }
 
   function loadCommands() {
+    var editedMeanwhile = watchEdits(function () { return JSON.stringify(readCommandsFromTable()); }, commandsAreDirty);
     return adminFetch('/commands')
       .then(function (res) { if (!res.ok) throw new Error('load'); return res.json(); })
       .then(function (data) {
+        if (editedMeanwhile()) return;
         renderCommands(data.commands || [], data.source);
         commandsBaseline = JSON.stringify(readCommandsFromTable());
         enableButtons(['add-command', 'save-commands']);
@@ -2074,7 +2114,11 @@ export const adminPageHtml = `<!doctype html>
   }
   authMode.addEventListener('change', updateOidcVisibility);
 
-  function renderAuth(data) {
+  /**
+   * Felder eines offenen Dialogs bleiben stehen: Eine Antwort, die erst nach dem Öffnen kommt, löschte sonst
+   * die Eingaben. Beim Schließen wird erneut gezeichnet. keepLicense gilt entsprechend für die Lizenz-Karte.
+   */
+  function renderAuth(data, keepLicense) {
     lastAuthData = data;
     featureLabels = data.featureLabels || {};
     var eff = data.effective;
@@ -2104,13 +2148,18 @@ export const adminPageHtml = `<!doctype html>
     renderLicenseCard(lic, data);
     // Shared-Token steht nicht zur Wahl, und bei unlesbarem Stand ist der Modus unbekannt: dann ist
     // nichts ausgewählt, statt „Offen“ vorzutäuschen.
-    authMode.value = unreadable ? '' : eff.mode === 'none' || eff.mode === 'local' || eff.mode === 'oidc' ? eff.mode : '';
+    if (!document.getElementById('auth-mode-dialog').open) authMode.value = unreadable ? '' : eff.mode === 'none' || eff.mode === 'local' || eff.mode === 'oidc' ? eff.mode : '';
     var oidc = (data.stored && data.stored.oidc) || eff.oidc;
-    if (oidc) {
-      oidcProvider.value = oidc.provider;
-      oidcIssuer.value = oidc.issuer;
-      oidcClientId.value = oidc.clientId;
-      oidcScopes.value = oidc.scopes || 'openid profile email';
+    var oidcDialogOpen = document.getElementById('oidc-dialog').open;
+    if (!oidcDialogOpen) {
+      // Ohne Konfiguration leeren — sonst stünden verworfene oder gelöschte Werte beim nächsten Öffnen noch da.
+      oidcProvider.value = oidc ? oidc.provider : 'entra';
+      oidcIssuer.value = oidc ? oidc.issuer : '';
+      oidcClientId.value = oidc ? oidc.clientId : '';
+      oidcScopes.value = oidc && oidc.scopes || 'openid profile email';
+      oidcClientSecret.value = '';
+      // Die Anleitung ist aufgeklappt, solange noch kein Identity-Provider eingetragen ist.
+      document.getElementById('oidc-setup').open = !oidc;
     }
     var hasSso = lic.status === 'valid' && (lic.features || []).indexOf('sso') !== -1;
     var providerLabels = { entra: 'Microsoft Entra ID', keycloak: 'Keycloak', generic: 'Anderer OIDC-Provider' };
@@ -2120,14 +2169,11 @@ export const adminPageHtml = `<!doctype html>
       ? (providerLabels[oidc.provider] || oidc.provider) + ' · ' + oidc.issuer + (hasSso ? '' : ' — braucht eine Lizenz mit „sso“.')
       : 'Firmenkonto per Entra ID, Keycloak oder anderem OIDC-Provider — braucht eine Lizenz mit „sso“.';
     document.getElementById('oidc-edit').textContent = oidc ? 'Bearbeiten' : 'Einrichten';
-    // Die Anleitung ist aufgeklappt, solange noch kein Identity-Provider eingetragen ist.
-    document.getElementById('oidc-setup').open = !oidc;
-    oidcClientSecret.value = '';
     updateClientSecretHint();
-    licenseToken.value = '';
+    if (!keepLicense) licenseToken.value = '';
     renderTelemetry(data.telemetry);
     // Nie mit der Adresse des Browsers vorbelegen — per Port-Forward wäre das http://localhost.
-    authPublicUrl.value = eff.publicUrl || (data.envDefaults && data.envDefaults.publicUrl) || '';
+    if (!document.getElementById('auth-url-dialog').open) authPublicUrl.value = eff.publicUrl || (data.envDefaults && data.envDefaults.publicUrl) || '';
     authPublicUrl.placeholder = data.envDefaults && data.envDefaults.publicUrl ? 'Env: ' + data.envDefaults.publicUrl : 'https://chat.example.com';
     updateRedirectPreview();
     updateOidcSetup();
@@ -2157,9 +2203,10 @@ export const adminPageHtml = `<!doctype html>
   }
 
   function loadAuth() {
+    var licenseBefore = licenseToken.value;
     return adminFetch('/auth-settings')
       .then(function (res) { if (!res.ok) throw new Error('load'); return res.json(); })
-      .then(function (data) { renderAuth(data); showLoadError(authBanner, ''); loadInstallations(); })
+      .then(function (data) { renderAuth(data, licenseToken.value !== licenseBefore); showLoadError(authBanner, ''); loadInstallations(); })
       .catch(function (error) {
         if (error && error.message === 'unauthorized') return;
         showLoadError(authBanner, 'Anmelde-Einstellungen konnten nicht geladen werden. Bereich bitte erneut öffnen.');
@@ -2359,7 +2406,33 @@ export const adminPageHtml = `<!doctype html>
     else overviewSet('access', 'ok', users.length === 1 ? '1 Person freigegeben.' : users.length + ' Personen freigegeben.');
   }
 
+  /** Zeilen der Zugriffstabelle: geladene Person, ihre Schalter und die Anzeige des Status. */
+  var userAccessRows = [];
+
+  /** Umgelegte, noch nicht gespeicherte Schalter einer Zeile. */
+  function userAccessChanges(row) {
+    var changes = {};
+    Object.keys(row.inputs).forEach(function (key) {
+      if (row.inputs[key].checked !== (row.user[key] === true)) changes[key] = row.inputs[key].checked;
+    });
+    return changes;
+  }
+
+  /** Unklar, wer angemeldet ist: Zeilen samt umgelegten Schaltern weg, bis die Tabelle neu geladen ist. */
+  function dropUserAccessRows() {
+    userAccessRows = [];
+    userAccessBody.innerHTML = '';
+  }
+
+  function userAccessIsDirty() {
+    return userAccessRows.some(function (row) { return Object.keys(userAccessChanges(row)).length > 0; });
+  }
+
   function renderUserAccess(users) {
+    // Neu geladen wird auch nach Aktionen an anderer Stelle: umgelegte Schalter in die neuen Zeilen übernehmen.
+    var drafts = Object.create(null);
+    userAccessRows.forEach(function (row) { drafts[row.user.id] = userAccessChanges(row); });
+    userAccessRows = [];
     userAccessBody.innerHTML = '';
     overviewAccess(users);
     if (users.length === 0) {
@@ -2432,7 +2505,14 @@ export const adminPageHtml = `<!doctype html>
       adminInput.setAttribute('aria-label', 'Admin für ' + (u.displayName || u.email || u.id));
       adminLabel.appendChild(adminInput);
       adminCell.appendChild(adminLabel);
-      status.textContent = aiInput.checked || tableauInput.checked ? 'freigegeben' : 'ausstehend';
+      var row = { user: u, inputs: { ai: aiInput, tableauApi: tableauInput, serverData: serverDataInput, admin: adminInput }, status: status };
+      userAccessRows.push(row);
+      var draft = drafts[u.id] || {};
+      Object.keys(draft).forEach(function (key) { row.inputs[key].checked = draft[key]; });
+      Object.keys(row.inputs).forEach(function (key) {
+        row.inputs[key].addEventListener('change', function () { showUserAccessStatus(row); });
+      });
+      showUserAccessStatus(row);
       var actions = document.createElement('td');
       actions.className = 'col-save';
       var save = document.createElement('button');
@@ -2440,11 +2520,7 @@ export const adminPageHtml = `<!doctype html>
       setActionIcon(save, 'save', 'Zugriff speichern');
       save.addEventListener('click', function () {
         // Nur geänderte Freigaben senden: der Rest der Zeile kann inzwischen von anderer Seite entzogen sein.
-        var inputs = { ai: aiInput, tableauApi: tableauInput, serverData: serverDataInput, admin: adminInput };
-        var changes = {};
-        Object.keys(inputs).forEach(function (key) {
-          if (inputs[key].checked !== (u[key] === true)) changes[key] = inputs[key].checked;
-        });
+        var changes = userAccessChanges(row);
         if (Object.keys(changes).length === 0) { showBanner(userAccessBanner, 'Keine Änderungen.', 'info'); return; }
         save.disabled = true;
         aiInput.disabled = true;
@@ -2456,9 +2532,13 @@ export const adminPageHtml = `<!doctype html>
           .then(function (result) {
             if (!result.ok) throw new Error(errorText(result.data, 'Zugriff konnte nicht gespeichert werden.'));
             showBanner(userAccessBanner, 'Zugriff gespeichert.', 'ok');
-            status.textContent = aiInput.checked || tableauInput.checked ? 'freigegeben' : 'ausstehend';
-            Object.assign(u, changes);
-            overviewAccess(users);
+            // Über die Kennung statt der Zeile: Die Tabelle kann während des Speicherns neu gezeichnet worden sein.
+            userAccessRows.forEach(function (current) {
+              if (current.user.id !== u.id) return;
+              Object.assign(current.user, changes);
+              showUserAccessStatus(current);
+            });
+            overviewAccess(userAccessRows.map(function (current) { return current.user; }));
           })
           .catch(function (error) { showBanner(userAccessBanner, error.message || 'Zugriff konnte nicht gespeichert werden.', 'error'); })
           .finally(function () { save.disabled = false; aiInput.disabled = false; tableauInput.disabled = false; serverDataInput.disabled = false; adminInput.disabled = false; });
@@ -2474,6 +2554,16 @@ export const adminPageHtml = `<!doctype html>
       tr.appendChild(actions);
       userAccessBody.appendChild(tr);
     });
+  }
+
+  /** Gespeicherter Stand; umgelegte Schalter sehen sonst aus, als gälten sie schon. */
+  function showUserAccessStatus(row) {
+    row.status.textContent = row.user.ai === true || row.user.tableauApi === true ? 'freigegeben' : 'ausstehend';
+    if (Object.keys(userAccessChanges(row)).length === 0) return;
+    var unsaved = document.createElement('small');
+    unsaved.textContent = 'nicht gespeichert';
+    row.status.appendChild(document.createElement('br'));
+    row.status.appendChild(unsaved);
   }
 
   function loadUserAccess() {
@@ -2692,7 +2782,7 @@ export const adminPageHtml = `<!doctype html>
     var enterpriseDirty = (typeof loadMcp === 'function' && mcpDirty)
       || (typeof loadTableauServer === 'function' && tableauServerDirty)
       || (typeof loadWatch === 'function' && watchIsDirty());
-    return enterpriseDirty || playbookIsDirty() || commandsAreDirty() || metricsDirty || modelsAreDirty() || llmFormIsDirty();
+    return enterpriseDirty || playbookIsDirty() || commandsAreDirty() || metricsDirty || modelsAreDirty() || llmFormIsDirty() || userAccessIsDirty();
   }
   var loggingOut = false;
   window.addEventListener('beforeunload', function (event) {
@@ -2887,10 +2977,19 @@ export const adminPageHtml = `<!doctype html>
         : 'Aktuell: kein Katalog gepflegt — der Assistent kennt keine verbindlichen Definitionen.';
   }
 
+  function metricsDraft() { return JSON.stringify(metricsState.metrics); }
+
   function loadMetrics() {
+    var editedMeanwhile = watchEdits(metricsDraft, function () { return metricsDirty; });
     return adminFetch('/metrics')
       .then(function (res) { if (!res.ok) throw new Error('load'); return res.json(); })
       .then(function (data) {
+        if (editedMeanwhile()) return;
+        // Ein offener Bearbeiten-Dialog merkt sich die Position — in der neuen Liste kann sie eine andere sein.
+        if (metricEditIndex >= 0) {
+          var editedId = metricsState.metrics[metricEditIndex] && metricsState.metrics[metricEditIndex].id;
+          metricEditIndex = (data.metrics || []).findIndex(function (metric) { return metric.id === editedId; });
+        }
         metricsState = { metrics: data.metrics || [], source: data.source };
         metricsDirty = false;
         renderMetrics();
@@ -3051,11 +3150,17 @@ export const adminPageHtml = `<!doctype html>
 
   document.getElementById('save-metrics').addEventListener('click', function () {
     showBanner(metricsBanner, '', 'ok');
+    var submitted = metricsDraft();
     adminFetch('/metrics', jsonRequest('PUT', metricsState.metrics))
       .then(function (res) { return res.json().then(function (data) { return { res: res, data: data }; }); })
       .then(function (result) {
         if (!result.res.ok) {
           showBanner(metricsBanner, errorText(result.data, 'Speichern fehlgeschlagen'), 'error');
+          return;
+        }
+        // Während des Speicherns weiter geändert: behalten statt neu laden.
+        if (metricsDraft() !== submitted) {
+          showBanner(metricsBanner, 'Gespeichert. Spätere Änderungen sind noch nicht gespeichert.', 'info');
           return;
         }
         showBanner(metricsBanner, 'Gespeichert.', 'ok');
@@ -3139,9 +3244,11 @@ export const adminPageHtml = `<!doctype html>
   }
 
   function loadModels() {
+    var editedMeanwhile = watchEdits(function () { return JSON.stringify(readModelsFromTable()); }, modelsAreDirty);
     return adminFetch('/models')
       .then(function (res) { if (!res.ok) throw new Error('load'); return res.json(); })
       .then(function (data) {
+        if (editedMeanwhile()) return;
         renderModels(data.models || [], data.source);
         modelsBaseline = JSON.stringify(readModelsFromTable());
         enableButtons(['add-model', 'lookup-models', 'save-models']);

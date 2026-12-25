@@ -9,10 +9,10 @@ describe('fetchFeatures', () => {
     expect(await fetchFeatures('https://mw.example', 'tok')).toEqual({ ...NO_EE_FEATURES, sso: true, tableauServer: true });
   });
 
-  it('falls back to no features when the middleware refuses or is unreachable', async () => {
+  it('reports an unknown state instead of "nothing licensed" when the middleware refuses or is unreachable', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 403 })));
-    expect(await fetchFeatures('https://mw.example')).toEqual(NO_EE_FEATURES);
+    expect(await fetchFeatures('https://mw.example')).toBeNull();
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
-    expect(await fetchFeatures('https://mw.example')).toEqual(NO_EE_FEATURES);
+    expect(await fetchFeatures('https://mw.example')).toBeNull();
   });
 });

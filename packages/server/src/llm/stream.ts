@@ -77,8 +77,8 @@ export function extractErrorMessage(error: unknown): string {
  *   als EIN Event geliefert (kapselt LiteLLM-Fragmentierungs-Randfälle).
  * - LiteLLM meldet Upstream-Fehler nach Stream-Beginn als Chunks mit
  *   error-Property statt als HTTP-Status — die werden hier erkannt.
- * - Endet der Strom ohne finish_reason und ohne Tool-Calls, gilt er als abgerissen: Das SDK
- *   verrät nicht, ob ein [DONE] kam, ein sauberes Verbindungsende sieht genauso aus.
+ * - Endet der Strom ohne finish_reason, gilt er als abgerissen: Das SDK verrät nicht, ob ein [DONE]
+ *   kam, ein sauberes Verbindungsende sieht genauso aus. Ausnahme: Tool-Calls mit vollständigen Argumenten.
  * - Bricht der Client ab (signal), beendet das SDK die Iteration OHNE Exception; dann wird
  *   weder ein Abschluss noch ein Fehler gemeldet.
  */
@@ -131,7 +131,9 @@ export async function pipeChatStream(
   }
   if (signal?.aborted) return;
 
-  if (accumulator.size > 0) {
+  // Fehlende Argumente gelten sonst als "{}" — bei einem Abriss direkt nach dem Funktionsnamen liefe das Tool ohne sie.
+  const cutOff = finishReason === null && accumulator.hasEmptyArguments;
+  if (accumulator.size > 0 && !cutOff) {
     const result = accumulator.finish();
     if (!result.ok) {
       await handlers.onError({ message: result.error, source: 'middleware', retryable: true });

@@ -130,6 +130,7 @@ export function createApp(config: AppConfig): {
   const watchEngine = backend && tableau
     ? new WatchEngine({
         store: backend.watch, tableau, users: memoryStore!, hasFeature: licensedFeature, logger,
+        licenseUnknown: async () => (await authState.get()).licenseUnknown,
         env: { ...process.env, OVP_WATCH_ENABLED: String(config.watchEnabled) },
       })
     : null;

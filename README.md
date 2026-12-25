@@ -150,7 +150,7 @@ cp .env.example .env   # set OVP_LLM_BASE_URL, OVP_LLM_API_KEY, OVP_DEFAULT_MODE
 
 Testing with Tableau Desktop: run `npm run dev`, open a dashboard in Tableau, drag an “Extension” object onto the dashboard and pick [packages/extension/public/openvizpilot.dev.trex](packages/extension/public/openvizpilot.dev.trex) — this one points at the Vite dev server. (The manifest from the admin UI points at the middleware, which only serves the extension in production.) Debugging: start Tableau Desktop with `--remote-debugging-port=8696` and open Chrome at `http://localhost:8696`.
 
-Testing without Tableau: run `npm run dev:demo`, create a local account with **AI chat** approval at http://localhost:3000/admin, then open http://localhost:5173 and sign in — questions containing “Filter” or “Revenue” trigger tool calls in the mock LLM.
+Testing without Tableau: run `npm run dev:demo`, create a local account at http://localhost:3000/admin, grant it **AI chat** and set the sign-in mode to **Benutzerkonten** (under “Anmeldung”), then open http://localhost:5173 and sign in — questions containing “Filter” or “Revenue” trigger tool calls in the mock LLM.
 
 More for contributors (in German): [architecture](docs/architecture.md), [development guide](docs/development.md) (test loops, helper scripts, production build) and [contributing](docs/contributing.md) (checklists for adding a tool, a setting, an Enterprise feature or a UI text).
 

@@ -288,7 +288,7 @@ describe('admin page inline script', () => {
     expect(adminPageHtml).toContain("adminFetch('/user-access/' + encodeURIComponent(u.id)");
     expect(adminPageHtml).toContain("'SSO · ' + (u.issuer || 'Issuer unbekannt') + ' · subject: '");
     expect(adminPageHtml).toContain("'Lokal · ' + (u.subject || u.id)");
-    expect(adminPageHtml).toContain("status.textContent = aiInput.checked || tableauInput.checked ? 'freigegeben' : 'ausstehend'");
+    expect(adminPageHtml).toContain("row.user.ai === true || row.user.tableauApi === true ? 'freigegeben' : 'ausstehend'");
     expect(adminPageHtml).toContain('name.textContent = u.displayName || u.email || u.subject || u.id;');
     expect(adminPageHtml).toContain('email.textContent = u.email || \'—\';');
     expect(adminPageHtml).toContain('return loadUsers().then(loadUserAccess)');
@@ -466,6 +466,25 @@ describe('admin page at runtime', () => {
       page.el('oidc-client-id').enter('ovp');
       await submit(page, 'oidc-dialog');
       expect(page.sent('PUT', '/auth-settings')).toEqual([{ mode: 'local', oidc }]);
+    });
+
+    it('empties the single sign-on dialog on cancel and after a reset while nothing is configured', async () => {
+      const oidc = { provider: 'keycloak', issuer: 'https://idp.example.com', clientId: 'chat', scopes: 'openid' };
+      const values = (page: Awaited<ReturnType<typeof openAdminPage>>) => ['oidc-provider', 'oidc-issuer', 'oidc-client-id', 'oidc-scopes'].map((id) => page.el(id).value);
+      const empty = ['entra', '', '', 'openid profile email'];
+      const page = await openAdminPage({ enterprise: false, hash: '#auth-admin' });
+      await page.click('oidc-edit');
+      page.el('oidc-provider').value = 'keycloak';
+      page.el('oidc-issuer').enter('https://falsch.example.com');
+      page.el('oidc-client-id').enter('falsch');
+      page.el('oidc-dialog').close();
+      await page.settle();
+      expect(values(page)).toEqual(empty);
+
+      const configured = await openAdminPage({ enterprise: false, hash: '#auth-admin', routes: { 'GET /auth-settings': authSettings({ oidc }), 'DELETE /auth-settings': authSettings() } });
+      expect(values(configured)).toEqual(Object.values(oidc));
+      await configured.click('reset-auth');
+      expect(values(configured)).toEqual(empty);
     });
 
     it('never offers the browser address as public URL', async () => {
@@ -648,6 +667,89 @@ describe('admin page at runtime', () => {
     expect(page.banner('user-access-banner')).toBe('info: Keine Änderungen.');
   });
 
+  it('keeps unsaved access switches when the table is reloaded and warns before closing', async () => {
+    const [a, b] = ['a'.repeat(64), 'b'.repeat(64)];
+    const users = (extra: object = {}) => ({ storeAvailable: true, users: [
+      { id: a, provider: 'local', subject: 'x', displayName: 'X', ai: true, tableauApi: true, serverData: true },
+      { id: b, provider: 'local', subject: 'y', displayName: 'Y', ai: true, tableauApi: true, serverData: true, ...extra },
+    ] });
+    let finish: (() => void) | undefined;
+    const page = await openAdminPage({
+      enterprise: false,
+      hash: '#users-admin',
+      routes: {
+        'GET /user-access': users(),
+        'GET /users': { users: [{ username: 'x' }] },
+        'PUT /users/x/disabled': { ok: true },
+        [`PUT /user-access/${b}`]: () => new Promise((resolve) => { finish = () => resolve({ ok: true }); }),
+      },
+    });
+    const toggle = (label: string) => page.all(`#user-access-body [aria-label="${label}"]`)[0]!;
+    expect(page.warnsOnClose()).toBe(false);
+    toggle('Serverdaten für X').click();
+    toggle('Serverdaten für Y').click();
+    expect(page.warnsOnClose()).toBe(true);
+    const statuses = () => page.all('#user-access-body .user-access-status').map((cell) => cell.textContent);
+    expect(statuses()).toEqual(['freigegebennicht gespeichert', 'freigegebennicht gespeichert']);
+    // Neu geladen durch Bereichswechsel und durch eine Aktion an einem Konto — andere Werte kommen trotzdem an.
+    page.reply({ 'GET /user-access': users({ ai: false }) });
+    await page.open('overview-admin');
+    await page.open('users-admin');
+    page.all('#users-body button').filter((button) => button.getAttribute('aria-label')?.startsWith('Sperren'))[0]!.click();
+    await page.settle();
+    expect([toggle('Serverdaten für X').checked, toggle('Serverdaten für Y').checked, toggle('AI-Chat für Y').checked]).toEqual([false, false, false]);
+    // Gespeichert, während die Tabelle neu gezeichnet wird: danach gilt die Zeile als gespeichert.
+    page.all('#user-access-body button')[1]!.click();
+    await page.settle();
+    await page.open('overview-admin');
+    finish!();
+    await page.settle();
+    expect(page.sent('PUT', `/user-access/${b}`)).toEqual([{ serverData: false }]);
+    expect(statuses()).toEqual(['freigegebennicht gespeichert', 'freigegeben']);
+    toggle('Serverdaten für X').click();
+    expect(statuses()).toEqual(['freigegeben', 'freigegeben']);
+    expect(page.warnsOnClose()).toBe(false);
+  });
+
+  it('discards unsaved input when someone else signs in after the session expired, and keeps it for the same admin', async () => {
+    const id = 'c'.repeat(64);
+    for (const [name, reloads] of [['anna', 0], ['bernd', 1]] as const) {
+      const page = await openAdminPage({
+        enterprise: false,
+        routes: {
+          'GET /me': { role: 'delegated', name: 'anna', provider: 'local' },
+          'GET /user-access': { storeAvailable: true, users: [{ id, provider: 'local', subject: 'x', displayName: 'X', ai: true }] },
+          'PUT /commands': jsonReply(401, { error: 'unauthorized' }),
+        },
+      });
+      const admin = () => page.all('#user-access-body [aria-label="Admin für X"]')[0]!;
+      admin().click();
+      await page.click('save-commands');
+      expect(page.el('gate').style.display).toBe('block');
+      page.reply({ 'GET /me': { role: 'delegated', name, provider: 'local' } });
+      page.el('token-input').value = 'test-token-2';
+      const loads = page.sent('GET', '/user-access').length;
+      await page.click('token-submit');
+      expect(page.reloads, name).toBe(reloads);
+      expect(page.sent('GET', '/user-access').length - loads, name).toBe(reloads ? 0 : 1);
+      if (!reloads) expect(admin().checked).toBe(true);
+    }
+  });
+
+  it('removes the access table when it is unclear who signed in, instead of leaving old switches to be saved', async () => {
+    const page = await openAdminPage({
+      enterprise: false,
+      routes: { 'GET /user-access': { storeAvailable: true, users: [{ id: 'd'.repeat(64), provider: 'local', subject: 'x', displayName: 'X', ai: true }] }, 'PUT /commands': jsonReply(401, { error: 'unauthorized' }) },
+    });
+    page.all('#user-access-body [aria-label="Admin für X"]')[0]!.click();
+    await page.click('save-commands');
+    page.reply({ 'GET /me': outage, 'GET /user-access': outage });
+    page.el('token-input').value = 'test-token-2';
+    await page.click('token-submit');
+    expect(page.all('#user-access-body tr')).toHaveLength(0);
+    expect(page.banner('user-access-banner')).toBe('error: Datenbank nicht erreichbar');
+  });
+
   it('sends the same change again when saving grants failed', async () => {
     const id = 'b'.repeat(64);
     const page = await openAdminPage({
@@ -723,6 +825,136 @@ describe('admin page at runtime', () => {
       await page.click('logout');
       expect(page.confirms).toEqual([]);
       expect(page.reloads).toBe(1);
+    });
+
+    /** Antwort zurückhalten, bis `release()` gerufen wird. */
+    const held = (answer: object) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      return { reply: async () => { await gate; return answer; }, release: () => release() };
+    };
+
+    it('keeps input typed while the area is still reloading', async () => {
+      const page = await openAdminPage({ enterprise: false });
+      const commands = held({ source: 'custom', commands: [{ name: 'vergleich', description: 'Vergleich', template: 'Neu vom Server' }] });
+      const models = held({ source: 'custom', models: [{ id: 'modell-a', label: 'Modell A' }] });
+      const metrics = held({ source: 'custom', metrics: [{ id: 'umsatz', name: 'Umsatz', synonyms: [], definition: 'Netto' }] });
+      const llm = held({
+        effective: { baseUrl: 'http://neu.example/v1', source: 'env', apiKeyHint: 'abcd', blockedReason: null }, stored: null,
+        env: { baseUrl: 'http://neu.example/v1', apiKeyHint: 'abcd' }, defaultModel: 'm', modelAllowlist: null, timeoutMs: 60000, maxRetries: 0, canOverride: true, secretKeyConfigured: true,
+      });
+      page.reply({ 'GET /commands': commands.reply, 'GET /models': models.reply, 'GET /metrics': metrics.reply, 'GET /llm-endpoint': llm.reply });
+      for (const view of ['commands-admin', 'models-admin', 'metrics-admin']) await page.open(view);
+      page.all('#commands-body textarea')[0]!.enter('Getippt');
+      page.all('#models-body input')[1]!.enter('Mein Modell');
+      page.el('llm-form-key').enter('geheimer-schluessel');
+      page.all('#metrics-body button').filter((button) => button.getAttribute('aria-label') === 'Kennzahl entfernen')[0]!.click();
+      for (const pending of [commands, models, metrics, llm]) pending.release();
+      await page.settle();
+      expect(page.all('#commands-body textarea')[0]!.value).toBe('Getippt');
+      expect(page.all('#models-body input')[1]!.value).toBe('Mein Modell');
+      expect(page.el('llm-form-key').value).toBe('geheimer-schluessel');
+      expect(page.el('llm-base-url').textContent).toBe('http://neu.example/v1');
+      expect(page.all('#metrics-body tr')).toHaveLength(0);
+      expect(page.warnsOnClose()).toBe(true);
+    });
+
+    const llmSettings = (baseUrl: string) => ({
+      effective: { baseUrl, source: 'admin', apiKeyHint: 'abcd', blockedReason: null }, stored: null,
+      env: { baseUrl, apiKeyHint: 'abcd' }, defaultModel: 'm', modelAllowlist: null, timeoutMs: 60000, maxRetries: 0, canOverride: true, secretKeyConfigured: true,
+    });
+
+    it('still fills in the current LLM address when only the key was typed during the load', async () => {
+      const page = await openAdminPage({ enterprise: false });
+      const reload = held(llmSettings('http://neu.example/v1'));
+      page.reply({ 'GET /llm-endpoint': reload.reply });
+      await page.open('models-admin');
+      page.el('llm-form-key').enter('k1');
+      reload.release();
+      await page.settle();
+      expect([page.el('llm-form-url').value, page.el('llm-form-key').value]).toEqual(['http://neu.example/v1', 'k1']);
+
+      const first = held(llmSettings('http://neu.example/v1'));
+      const early = await openAdminPage({ enterprise: false, routes: { 'GET /llm-endpoint': first.reply } });
+      early.el('llm-form-key').enter('k1');
+      first.release();
+      await early.settle();
+      expect([early.el('llm-form-url').value, early.el('llm-form-key').value]).toEqual(['http://neu.example/v1', 'k1']);
+    });
+
+    it('keeps an API key corrected while the previous one was being saved', async () => {
+      const page = await openAdminPage({ enterprise: false });
+      const saving = held({ ok: true });
+      page.reply({ 'PUT /llm-endpoint': saving.reply });
+      page.el('llm-form-key').enter('k1');
+      page.el('llm-save').click();
+      page.el('llm-form-key').enter('k2');
+      saving.release();
+      await page.settle();
+      expect(page.el('llm-form-key').value).toBe('k2');
+      expect(page.banner('llm-banner')).toBe('info: Gespeichert. Spätere Eingaben sind noch nicht gespeichert.');
+      expect(page.warnsOnClose()).toBe(true);
+      await page.click('llm-save');
+      expect(page.el('llm-form-key').value).toBe('');
+      expect(page.banner('llm-banner')).toMatch(/^ok: Gespeichert/);
+      expect(page.sent('PUT', '/llm-endpoint')).toEqual([{ baseUrl: 'http://llm.example/v1', apiKey: 'k1' }, { baseUrl: 'http://llm.example/v1', apiKey: 'k2' }]);
+    });
+
+    it('takes over the server state when nothing was typed meanwhile, also after a reset', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { 'DELETE /commands': { ok: true } } });
+      page.reply({ 'GET /commands': { source: 'default', commands: [{ name: 'standard', description: 'S', template: 'T' }] } });
+      page.all('#commands-body textarea')[0]!.enter('Verworfen');
+      await page.click('reset-commands');
+      expect(page.all('#commands-body input')[0]!.value).toBe('standard');
+      expect(page.warnsOnClose()).toBe(false);
+    });
+
+    it('keeps what was typed into a sign-in dialog or the licence field while the settings are still loading', async () => {
+      const page = await openAdminPage({ enterprise: false });
+      const settings = held(authSettings({ publicUrl: 'https://neu.example.com' }));
+      page.reply({ 'GET /auth-settings': settings.reply });
+      await page.open('auth-admin');
+      await page.click('auth-url-edit');
+      page.el('auth-public-url').enter('https://getippt.example.com');
+      page.el('license-token').enter('lizenz-schluessel');
+      settings.release();
+      await page.settle();
+      expect(page.el('auth-public-url').value).toBe('https://getippt.example.com');
+      expect(page.el('license-token').value).toBe('lizenz-schluessel');
+      page.el('auth-url-dialog').close();
+      await page.settle();
+      expect(page.el('auth-public-url').value).toBe('https://neu.example.com');
+    });
+
+    it('keeps a metric change made while saving and says that it is not saved yet', async () => {
+      const page = await openAdminPage({ enterprise: false });
+      const saving = held({ ok: true });
+      page.reply({ 'PUT /metrics': saving.reply });
+      const remove = () => page.all('#metrics-body button').filter((button) => button.getAttribute('aria-label') === 'Kennzahl entfernen')[0]!.click();
+      page.el('save-metrics').click();
+      remove();
+      saving.release();
+      await page.settle();
+      expect(page.banner('metrics-banner')).toBe('info: Gespeichert. Spätere Änderungen sind noch nicht gespeichert.');
+      expect(page.all('#metrics-body tr')).toHaveLength(0);
+      expect(page.warnsOnClose()).toBe(true);
+      await page.click('save-metrics');
+      expect(page.sent('PUT', '/metrics').at(-1)).toEqual([]);
+    });
+
+    it('saves an open metric dialog to its own metric when the list was reloaded meanwhile', async () => {
+      const metric = (id: string) => ({ id, name: id, synonyms: [], definition: 'Netto' });
+      const page = await openAdminPage({ enterprise: false, routes: { 'GET /metrics': { source: 'custom', metrics: [metric('umsatz'), metric('marge')] }, 'PUT /metrics': { ok: true } } });
+      const list = held({ source: 'custom', metrics: [metric('neu'), metric('umsatz'), metric('marge')] });
+      page.reply({ 'GET /metrics': list.reply });
+      await page.open('metrics-admin');
+      page.all('#metrics-body button').filter((button) => button.textContent === 'Bearbeiten')[1]!.click();
+      list.release();
+      await page.settle();
+      page.el('metric-definition').enter('Brutto');
+      page.el('metric-form').dispatch('submit');
+      await page.click('save-metrics');
+      expect((page.sent('PUT', '/metrics')[0] as { id: string; definition: string }[]).map((m) => [m.id, m.definition])).toEqual([['neu', 'Netto'], ['umsatz', 'Netto'], ['marge', 'Brutto']]);
     });
 
     it('warns about unsaved metrics', async () => {

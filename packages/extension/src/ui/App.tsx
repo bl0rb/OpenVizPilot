@@ -234,6 +234,11 @@ export function App(props: { dashboard: Dashboard }) {
   // persistiertes 'investigate-estate' bei jedem Start fälschlich zurückstufen, bevor der
   // Feature-Fetch überhaupt geantwortet hat.
   const [featuresLoaded, setFeaturesLoaded] = useState(false);
+  /** Freischaltungen unbekannt (Status nicht abrufbar, abgemeldet): alles aus, aber kein Grund, den Modus dauerhaft zurückzustufen. */
+  const dropFeatures = useCallback(() => {
+    setFeatures(NO_EE_FEATURES);
+    setFeaturesLoaded(false);
+  }, []);
   const [accessState, setAccessState] = useState<{ key: string; value?: UserAccess; error?: string } | null>(null);
   const [accessReload, setAccessReload] = useState(0);
   // Lädt den Anmeldemodus erneut: Er kann beim Start nicht abrufbar gewesen oder inzwischen umgestellt sein.
@@ -246,17 +251,28 @@ export function App(props: { dashboard: Dashboard }) {
 
   useEffect(() => {
     if (!authReady) return;
-    let cancelled = false;
-    void fetchFeatures(baseUrl, apiToken || undefined).then((next) => {
-      if (!cancelled) {
-        setFeatures(next);
-        setFeaturesLoaded(true);
+    // Beendet oder schon beantwortet: Eine hängengebliebene ältere Anfrage nähme die Funktionen sonst wieder weg.
+    let settled = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const load = () => void fetchFeatures(baseUrl, apiToken || undefined).then((next) => {
+      if (settled) return;
+      if (!next) {
+        dropFeatures();
+        return;
       }
+      settled = true;
+      clearInterval(timer);
+      setFeatures(next);
+      setFeaturesLoaded(true);
     });
+    // Bis zur ersten gültigen Antwort wiederholen, sonst blieben die Funktionen nach einem kurzen Ausfall aus.
+    timer = setInterval(load, 30_000);
+    load();
     return () => {
-      cancelled = true;
+      settled = true;
+      clearInterval(timer);
     };
-  }, [baseUrl, apiToken, authReady, access?.tableauApi]);
+  }, [baseUrl, apiToken, authReady, access?.tableauApi, dropFeatures]);
 
   // Umgebungsweite Untersuchung (W7) braucht features.serverData — fällt die
   // Freigabe/Lizenz zwischen Sitzungen weg, aber ein alter localStorage-Wert
@@ -291,18 +307,26 @@ export function App(props: { dashboard: Dashboard }) {
     };
   }, [baseUrl, authConfigReload]);
 
-  /** Sitzung ungültig oder abgelaufen (401): Der Verlauf bleibt, bis feststeht, wer sich neu anmeldet. */
+  /**
+   * Sitzung ungültig oder abgelaufen (401): Der Verlauf bleibt, bis feststeht, wer sich neu anmeldet.
+   * Gespeicherte Fragen und Antwortfokus nicht — die Einstellungen sind auch ohne Anmeldung erreichbar.
+   */
   const endSession = useCallback(() => {
-    if (authSession) logoutRemote(baseUrl, authSession.token);
+    if (authSession) {
+      logoutRemote(baseUrl, authSession.token);
+      dropFeatures();
+      setPrefs(userId ? 'loading' : 'unavailable');
+    }
     clearSession(baseUrl);
     setActiveSession({ baseUrl, session: null });
     setAuthConfigReload((value) => value + 1);
-  }, [authSession, baseUrl]);
+  }, [authSession, baseUrl, dropFeatures, userId]);
 
   /** Ausdrückliches Abmelden: Die nächste Person am selben Dashboard darf nichts davon sehen. */
   const logout = useCallback(() => {
     endSession();
     resetConversation();
+    setSettingsOpen(false);
   }, [endSession, resetConversation]);
 
   // Same-Window-SSO-Login (Popup blockiert) beim Start abschließen.
@@ -339,13 +363,13 @@ export function App(props: { dashboard: Dashboard }) {
         if (historyOwnerRef.current !== null && historyOwnerRef.current !== owner) resetConversation();
         historyOwnerRef.current = owner;
         setAccessState({ key: accessKey, value });
-        if (!value.ai) { interruptTurn(); setFeatures(NO_EE_FEATURES); }
+        if (!value.ai) { interruptTurn(); dropFeatures(); }
       } catch (error) {
         if (cancelled) return;
         const message = error instanceof Error ? error.message : t('app.access.statusUnavailable');
         setAccessState({ key: accessKey, error: message });
         interruptTurn();
-        setFeatures(NO_EE_FEATURES);
+        dropFeatures();
         if (isAuthRequiredError(message)) endSession();
       }
     };
@@ -356,7 +380,7 @@ export function App(props: { dashboard: Dashboard }) {
       controller.abort();
       clearInterval(timer);
     };
-  }, [authConfig, needsLogin, accessKey, accessReload, endSession, interruptTurn, resetConversation]);
+  }, [authConfig, needsLogin, accessKey, accessReload, endSession, interruptTurn, resetConversation, dropFeatures]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -461,7 +485,8 @@ export function App(props: { dashboard: Dashboard }) {
         await savePrefs(baseUrl, apiToken || undefined, userId, dashboardKey, next);
         return null;
       } catch (err) {
-        setPrefs(previous);
+        // Nur den eigenen Stand zurücknehmen: Nach dem Abmelden gehört hier nichts mehr von dieser Person hin.
+        setPrefs((current) => (current === next ? previous : current));
         return err instanceof Error ? err.message : t('app.prefs.saveError');
       }
     },
@@ -578,7 +603,7 @@ export function App(props: { dashboard: Dashboard }) {
   );
 
   const stop = useCallback(() => {
-    session.stop();
+    session.stop({ dropUnsent: true });
     dispatch({ type: 'done' });
     dispatch({ type: 'notice', text: t('app.chat.cancelled') });
   }, [session]);
@@ -781,7 +806,8 @@ export function App(props: { dashboard: Dashboard }) {
             {contextChange ? describeContextChange(contextChange) : t('app.context.changed')}
           </span>
         )}
-        {items.length > 0 && (
+        {/* Nach Ablauf der Sitzung bleibt der Verlauf erhalten, aber verborgen — also auch nicht kopierbar. */}
+        {items.length > 0 && authReady && (
           <button
             type="button"
             class="btn-icon"

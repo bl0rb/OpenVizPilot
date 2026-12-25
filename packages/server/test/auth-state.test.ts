@@ -280,6 +280,7 @@ describe.skipIf(EE_STUB)('lease state', () => {
       const closed = await provider.get();
       expect(closed.license.status).toBe('inactive');
       expect(closed.lease.message).toMatch(/nicht lesbar/);
+      expect(closed.licenseUnknown).toBe(true);
       telemetry.getLease = real;
       wall += 60_000;
       expect((await provider.get()).lease.state).toBe('active');
@@ -287,6 +288,18 @@ describe.skipIf(EE_STUB)('lease state', () => {
       clock.mockRestore();
       vi.restoreAllMocks();
     }
+  });
+
+  it('tells an unreadable licence from a missing one', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const broken = { getAuthSettings: async () => { throw new Error('unlesbar'); } } as unknown as Parameters<typeof createAuthStateProvider>[1];
+    const env = testLicenseEnv(['sso'], new Date(T0 + 400 * DAY).toISOString());
+    const unreadable = await createAuthStateProvider(config(env), broken, createLogger('error'), fakeTelemetry(), () => new Date(T0)).get();
+    vi.restoreAllMocks();
+    expect(unreadable).toMatchObject({ licenseUnknown: true, license: { status: 'none' } });
+    expect(await stateAt(fakeTelemetry(), T0, { licenseEnv: { OVP_LICENSE_PATH: '/gibt/es/nicht' } })).toMatchObject({ licenseUnknown: true });
+    expect(await stateAt(fakeTelemetry(), T0, { licenseEnv: {}, licenseTrustedKeys: undefined })).toMatchObject({ licenseUnknown: false, license: { status: 'none' } });
+    expect(await stateAt(fakeTelemetry(), T0)).toMatchObject({ licenseUnknown: false, license: { status: 'inactive' } });
   });
 
   it('stays closed with an accurate reason when the lease was never readable', async () => {

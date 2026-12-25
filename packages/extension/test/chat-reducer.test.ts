@@ -26,6 +26,16 @@ describe('chat-reducer retry handling', () => {
     expect(retrying[0]).toMatchObject({ text: t('message.retrying'), retryable: false, retrying: true });
   });
 
+  it('recognises the retry even if a notice came after the error, and leaves no old error beside the answer', () => {
+    let items: ChatItem[] = [];
+    items = reducer(items, { type: 'user', text: 'Frage?' });
+    items = reducer(items, { type: 'error', text: 'Zeitüberschreitung', retryable: true });
+    items = reducer(items, { type: 'notice', text: 'Tool-Budget erreicht' });
+    items = reducer(items, { type: 'round-start' });
+    items = reducer(items, { type: 'finalize', text: 'Antwort' });
+    expect(items.map((i) => i.kind)).toEqual(['user', 'notice', 'assistant']);
+  });
+
   it('clears the retrying placeholder once the retry succeeds', () => {
     let items: ChatItem[] = [];
     items = reducer(items, { type: 'user', text: 'Frage A' });

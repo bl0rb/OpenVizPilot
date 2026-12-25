@@ -31,6 +31,10 @@ interface Backend {
   /** Antworttext von /api/chat; 'hang' = der Stream endet erst mit dem Abbruch. */
   answer: string;
   features: Record<string, boolean>;
+  featuresFail: boolean;
+  /** Gesetzt: Antwort von /api/features zurückhalten. */
+  featuresHeld?: Promise<Response>;
+  facts: string[];
   prefs: () => Promise<Response>;
 }
 
@@ -74,6 +78,13 @@ async function fakeFetch(input: string, init?: RequestInit): Promise<Response> {
     return Response.json({ token: `tok-${username}`, expiresAt: Date.now() + 3_600_000, user: { name: username } });
   }
   if (path === '/api/session') return backend.session(authorization?.replace('Bearer ', '') ?? null);
+  if (path === '/api/features' && backend.featuresFail) return denied(503);
+  if (path === '/api/features' && backend.featuresHeld) {
+    const held = backend.featuresHeld;
+    backend.featuresHeld = undefined;
+    return held;
+  }
+  if (path === '/api/memory') return authorization ? Response.json({ facts: backend.facts }) : denied(401);
   if (path === '/api/features') return Response.json({ features: backend.features });
   if (path === '/api/models') return Response.json({ models: [], defaultModel: 'm' });
   if (path === '/api/memory/prefs') return backend.prefs();
@@ -126,6 +137,8 @@ beforeEach(() => {
     session: (token) => (token?.startsWith('tok-') || backend.config.mode === 'none' ? allowed(token) : denied(401)),
     answer: 'Antwort',
     features: {},
+    featuresFail: false,
+    facts: [],
     prefs: async () => Response.json({ prefs: null }),
   };
   vi.stubGlobal('document', miniDocument());
@@ -274,6 +287,91 @@ describe('Verlauf und Identität', () => {
     await vi.waitFor(() => expect(text()).toContain(t('login.required')));
     backend.session = before;
   }
+
+  it.skipIf(EE_STUB)('zeigt nach dem Abmelden in den Einstellungen nichts mehr von der vorigen Person', async () => {
+    backend.features = { savedQueries: true, memory: true };
+    backend.facts = ['Alice leitet den Vertrieb'];
+    backend.prefs = async () => Response.json({ prefs: { focus: 'kurz', questions: ['Standardfrage von Alice'] } });
+    await mount();
+    await login('alice');
+    await click(t('app.header.settingsTitle'));
+    await vi.waitFor(() => expect(text()).toContain('Alice leitet den Vertrieb'));
+    const shown = () => text() + root.all((el) => el.localName === 'input' || el.localName === 'textarea').map((el) => el.value).join(' ');
+    expect(shown()).toContain('Standardfrage von Alice');
+
+    await click(t('app.header.logoutTitle'));
+    await vi.waitFor(() => expect(text()).toContain(t('login.required')));
+    await click(t('app.header.settingsTitle'));
+    await vi.waitFor(() => expect(button(t('settings.backToChat'))).toBeDefined());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(shown()).not.toMatch(/Alice/);
+  });
+
+  it.skipIf(EE_STUB)('blendet persönliche Angaben auch aus, wenn die Sitzung bei offenen Einstellungen abläuft', async () => {
+    backend.features = { savedQueries: true, memory: true };
+    backend.facts = ['Alice leitet den Vertrieb'];
+    await mount();
+    await login('alice');
+    await click(t('app.header.settingsTitle'));
+    await vi.waitFor(() => expect(text()).toContain('Alice leitet den Vertrieb'));
+    backend.session = () => denied(401);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(text()).not.toContain('Alice leitet den Vertrieb'));
+  });
+
+  it('bietet das Kopieren des Verlaufs nach Ablauf der Sitzung erst nach erneuter Anmeldung an', async () => {
+    await mount();
+    await login('alice');
+    await ask('Frage von Alice');
+    await vi.waitFor(() => expect(button(t('app.header.copyTranscriptTitle'))).toBeDefined());
+    await expireSession();
+    expect(button(t('app.header.copyTranscriptTitle'))).toBeUndefined();
+    await login('alice');
+    await vi.waitFor(() => expect(button(t('app.header.copyTranscriptTitle'))).toBeDefined());
+  });
+
+  it('merkt sich „Gesamte Umgebung“ über einen kurzen Ausfall, stuft aber ohne Freigabe zurück', async () => {
+    const mode = () => localStorage.getItem('openvizpilot.chatMode');
+    backend.features = { serverData: true };
+    localStorage.setItem('openvizpilot.chatMode', 'investigate-estate');
+    await mount();
+    await login('alice');
+    const recovered = async (outage: () => void, restore: () => void) => {
+      outage();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      restore();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(field(composer)).toBeDefined());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    const session = backend.session;
+    await recovered(() => { backend.session = () => denied(503); }, () => { backend.session = session; });
+    expect(mode()).toBe('investigate-estate');
+    // Auch /api/features selbst kann nach dem Ausfall noch fehlen — dann wird weiter gefragt statt zurückgestuft.
+    await recovered(() => { backend.session = () => denied(503); backend.featuresFail = true; }, () => { backend.session = session; });
+    expect(mode()).toBe('investigate-estate');
+    backend.featuresFail = false;
+    backend.features = { serverData: false };
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(mode()).toBe('investigate'));
+  });
+
+  it('nimmt freigeschaltete Funktionen nicht zurück, wenn eine ältere Anfrage erst später scheitert', async () => {
+    let fail!: () => void;
+    backend.featuresHeld = new Promise((resolve) => { fail = () => resolve(denied(504)); });
+    backend.features = { serverData: true };
+    await mount();
+    await login('alice');
+    const estate = () => text().includes(t('composer.scope.estate'));
+    await vi.waitFor(() => expect(calls.some((c) => c.url === '/api/features')).toBe(true));
+    await vi.advanceTimersByTimeAsync(30_000);
+    await click(t('composer.mode.investigate'));
+    await vi.waitFor(() => expect(estate()).toBe(true));
+    fail();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(estate()).toBe(true);
+  });
 
   it('behält den Verlauf nach einem Ablauf nur für dieselbe Identität', async () => {
     await mount();

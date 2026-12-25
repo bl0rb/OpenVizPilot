@@ -4,19 +4,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
-// Proxy-Ziel folgt dem PORT der Middleware aus der Root-.env (Default 3000).
+// Proxy-Ziel folgt der Middleware (packages/server/src/env.ts): OVP_PORT vor PORT, Umgebung vor Root-.env, Default 3000.
 function serverPort(): string {
+  let file = '';
   try {
-    const envFile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.env');
-    const match = /^PORT\s*=\s*(\d+)/m.exec(fs.readFileSync(envFile, 'utf8'));
-    if (match?.[1]) return match[1];
+    file = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.env'), 'utf8');
   } catch {
-    // keine .env — Default verwenden
+    // keine .env — Umgebung oder Default verwenden
   }
-  return process.env.PORT ?? '3000';
+  const read = (name: string) => process.env[name] ?? new RegExp(`^${name}\\s*=\\s*["']?(\\d+)`, 'm').exec(file)?.[1];
+  return read('OVP_PORT') || read('PORT') || '3000';
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [preact()],
   server: {
     port: 5173,
@@ -32,6 +32,8 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     target: 'es2020',
-    sourcemap: true,
+    // Die Demo liegt auf öffentlichem Static-Hosting: Source-Maps enthielten dort den Originalquelltext, auch den von ee/.
+    // Im Server-Image entfernt sie das Dockerfile.
+    sourcemap: mode !== 'demo',
   },
-});
+}));

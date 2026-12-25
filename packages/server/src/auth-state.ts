@@ -53,6 +53,11 @@ export interface AuthState {
   /** Effektive Lizenz (Signatur UND Lease-Zustand) — jede Feature-Prüfung läuft hierüber. */
   license: LicenseStatus;
   /**
+   * Lizenz oder Aktivierung gerade nicht lesbar. `license` sperrt dann vorsorglich — für dauerhafte
+   * Folgen (Watch-Regel abschalten) ist das kein Beleg, dass sie fehlt.
+   */
+  licenseUnknown: boolean;
+  /**
    * Reine Signaturprüfung ohne Lease — der Heartbeat (ee/) sendet damit auch
    * bei blockierter Aktivierung weiter, sonst könnte er sich nie erholen.
    */
@@ -238,6 +243,7 @@ export function createAuthStateProvider(
           ownFactsOidc: null,
           oidcSettings: null,
           license: { status: 'none' },
+          licenseUnknown: true,
           verifiedLicense: { status: 'none' },
           licenseToken: null,
           lease: { state: 'pending', offline: false, leaseUntil: null, graceUntil: null, serverState: 'none', message: null, environment: config.environment, installationId: null },
@@ -331,7 +337,7 @@ export function createAuthStateProvider(
               : 'Keine gültige Enterprise-Lizenz mit Feature „sso“ — Single Sign-On ist deaktiviert.';
       }
     }
-    return { mode, source: settings ? 'db' : 'env', oidc, ownFactsOidc, oidcSettings, license, verifiedLicense, licenseToken, lease, publicUrl, blockedReason };
+    return { mode, source: settings ? 'db' : 'env', oidc, ownFactsOidc, oidcSettings, license, licenseUnknown: leaseUnreadable || Boolean(fromEnv.error), verifiedLicense, licenseToken, lease, publicUrl, blockedReason };
   };
 
   // Generation: `invalidate()` verwirft auch eine laufende Berechnung — sonst

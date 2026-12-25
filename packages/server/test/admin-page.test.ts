@@ -702,6 +702,29 @@ describe('admin page at runtime', () => {
       expect(page.sent('GET', '/commands')).toHaveLength(loads + 1);
     });
 
+    it('discards everything on an explicit logout, so the next admin on the same tab neither sees nor sends a typed API key', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { 'POST /logout': { ok: true } } });
+      await page.open('models-admin');
+      page.el('llm-form-key').enter('sk-von-admin-a');
+      page.confirmAnswer = false;
+      await page.click('logout');
+      expect(page.confirms).toEqual(['Ungespeicherte Änderungen verwerfen und abmelden?']);
+      expect([page.reloads, page.sent('POST', '/logout').length]).toEqual([0, 0]);
+
+      page.confirmAnswer = true;
+      await page.click('logout');
+      expect([page.reloads, page.sent('POST', '/logout').length]).toEqual([1, 1]);
+      // Die Rückfrage kam schon — der Browser darf das Neuladen nicht noch einmal aufhalten.
+      expect(page.warnsOnClose()).toBe(false);
+    });
+
+    it('logs out without a question when nothing is unsaved', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { 'POST /logout': { ok: true } } });
+      await page.click('logout');
+      expect(page.confirms).toEqual([]);
+      expect(page.reloads).toBe(1);
+    });
+
     it('warns about unsaved metrics', async () => {
       const page = await openAdminPage({ enterprise: false });
       page.all('#metrics-body button')[1]!.click();
@@ -736,6 +759,25 @@ describe('admin page at runtime', () => {
       expect(page.banner('trex-banner')).toBe('error: Download fehlgeschlagen.');
       await page.click('activation-request-download');
       expect(page.banner('license-banner')).toBe('error: Anfrage fehlgeschlagen');
+    });
+  });
+
+  describe('single sign-on at the gate', () => {
+    const oidc = { mode: 'oidc', authorizationEndpoint: 'https://idp.example.com/authorize', redirectUri: 'https://chat.example.com/auth/callback' };
+    const gate = (config: Record<string, unknown>) => openAdminPage({ enterprise: false, routes: { 'GET /me': jsonReply(401, {}), 'GET /api/auth/config': config } });
+
+    it('is offered in the regular case', async () => {
+      expect((await gate(oidc)).el('gate-sso').hidden).toBe(false);
+    });
+
+    it('is not offered when it only serves the own facts, because it always ended in "Nicht autorisiert"', async () => {
+      const page = await gate({ ...oidc, restrictedReason: 'Enterprise-Lizenz abgelaufen — Single Sign-On ist deaktiviert.' });
+      expect(page.el('gate-sso').hidden).toBe(true);
+    });
+
+    it('names the licence as the reason when the gate shows no other message', async () => {
+      const page = await openAdminPage({ enterprise: false, routes: { 'POST /logout': { ok: true }, 'GET /me': jsonReply(401, {}), 'GET /api/auth/config': { ...oidc, restrictedReason: 'Enterprise-Lizenz abgelaufen — Single Sign-On ist deaktiviert.' } }, signedIn: false });
+      expect(page.banner('gate-error')).toBe('info: Enterprise-Lizenz abgelaufen — Single Sign-On ist deaktiviert. Hier bitte mit dem Admin-Zugang anmelden.');
     });
   });
 

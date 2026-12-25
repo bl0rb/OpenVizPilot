@@ -50,7 +50,11 @@ describe('ToolCallAccumulator', () => {
       return result.toolCalls.map((call) => call.id);
     };
     const ids = [...round(), ...round()];
-    for (const id of ids) expect(id).toMatch(/^call_.+/);
+    for (const id of ids) {
+      expect(id).toMatch(/^call_.+/);
+      // Obergrenze von OpenAI — die ID geht mit dem Verlauf auch an andere Modelle.
+      expect(id.length).toBeLessThanOrEqual(40);
+    }
     expect(new Set(ids).size).toBe(4);
   });
 

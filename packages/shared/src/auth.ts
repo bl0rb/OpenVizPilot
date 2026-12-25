@@ -63,6 +63,11 @@ export interface AuthConfigResponse {
   redirectUri?: string;
   /** z. B. IdP nicht erreichbar oder Lizenz abgelaufen — Login nicht möglich. */
   error?: string;
+  /**
+   * Anmelden geht, aber nur, um eigene gespeicherte Fakten einzusehen und zu löschen (SSO-Lizenz fehlt).
+   * Alles andere, auch die Admin-UI, bleibt mit diesem Grund gesperrt.
+   */
+  restrictedReason?: string;
 }
 
 export const MIN_USER_PASSWORD_CHARS = 10;

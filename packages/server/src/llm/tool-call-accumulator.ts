@@ -104,7 +104,8 @@ export class ToolCallAccumulator {
       }
       toolCalls.push({
         // Ersatz-ID über alle Runden eindeutig: der Client ordnet Tool-Schritte im ganzen Verlauf per ID zu.
-        id: entry.id ?? `call_${randomUUID()}`,
+        // Ohne Bindestriche: OpenAI lehnt IDs über 40 Zeichen ab, auch später im mitgesendeten Verlauf.
+        id: entry.id ?? `call_${randomUUID().replaceAll('-', '')}`,
         type: 'function',
         function: { name: entry.name, arguments: args },
       });

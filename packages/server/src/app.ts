@@ -60,8 +60,12 @@ export function createApp(config: AppConfig): {
   authState: AuthStateProvider;
   /** Lease-Zustand der Installation (Tests aktivieren darüber; sonst nur intern). */
   telemetryStore: TelemetryStore | null;
-  /** Beendet den Lizenz-Heartbeat (Tests, Shutdown). */
+  /** Hält alles sofort an, ohne auf Laufendes zu warten (Tests). */
   stopHeartbeat: () => void;
+  /** Shutdown, Schritt 1: Zeitgeber anhalten. Tableau bleibt für laufende Antworten nutzbar. */
+  beginShutdown: () => void;
+  /** Shutdown, Schritt 2 (nach der letzten Antwort): laufende Watch-Zustellung und Fakten-Extraktion abwarten, dann Tableau schließen. */
+  finishBackgroundWork: () => Promise<void>;
 } {
   const logger = createLogger(config.logLevel);
   const backend = createMemoryStore(config, logger);
@@ -172,6 +176,17 @@ export function createApp(config: AppConfig): {
     ? (options: { action?: HeartbeatAction; onResponse?: (info: HeartbeatResponseInfo) => void; reactivate?: boolean } = {}) =>
         sendHeartbeatOnce(heartbeat, Date.now(), { force: true, ...options }).catch(() => 'failed' as const)
     : null;
+
+  /** Laufende Fakten-Extraktionen — der Shutdown wartet auf sie, sonst ginge das Ergebnis der letzten Antwort verloren. */
+  const extractions = new Set<Promise<void>>();
+  const trackExtraction = (task: Promise<void>): void => {
+    extractions.add(task);
+    void task.finally(() => extractions.delete(task));
+  };
+  const beginShutdown = (): void => {
+    stopHeartbeat();
+    void watchEngine?.stop();
+  };
 
   const app = new Hono<AuthVariables>();
 
@@ -332,7 +347,7 @@ export function createApp(config: AppConfig): {
 
   app.route('/healthz', createHealthRoute());
   app.route('/api/models', createModelsRoute(config, logger, client, memoryStore));
-  app.route('/api/chat', createChatRoute(config, logger, client, memoryStore, personalizationStore, licensedFeature, mcp, tableau));
+  app.route('/api/chat', createChatRoute(config, logger, client, memoryStore, personalizationStore, licensedFeature, mcp, tableau, trackExtraction));
   app.route('/api/mcp', createMcpRoute(mcp, logger, licensedFeature));
   // Desktop-App (clients/desktop, Enterprise): serverseitiger Agenten-Loop über die Tableau-Server-Tools.
   app.route('/api/desktop', createDesktopRoute(config, logger, client, memoryStore, licensedFeature, tableau));
@@ -362,7 +377,15 @@ export function createApp(config: AppConfig): {
     app.use('*', serveStatic({ root: config.serveStaticDir }));
   }
 
-  return { app, logger, memoryStore, authState, telemetryStore, stopHeartbeat: () => { stopHeartbeat(); tableau?.stop(); watchEngine?.stop(); } };
+  return {
+    app, logger, memoryStore, authState, telemetryStore,
+    stopHeartbeat: () => { beginShutdown(); void tableau?.stop(); },
+    beginShutdown,
+    finishBackgroundWork: async () => {
+      await Promise.all([watchEngine?.stop(), ...extractions]);
+      await tableau?.stop();
+    },
+  };
 }
 
 /**

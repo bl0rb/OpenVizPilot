@@ -111,6 +111,7 @@ function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     smtpUrl: null,
     smtpFrom: null,
     watchEnabled: true,
+    shutdownTimeoutMs: 8_000,
     tableauMcp: null,
     ...overrides,
   };

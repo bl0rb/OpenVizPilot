@@ -236,7 +236,10 @@ export function createDesktopRoute(
             if (!text.trim()) {
               logger.warn('desktop chat empty answer', { model, finishReason });
               record([{ metric: 'chat_error', key: 'upstream' }]);
-              await send('error', { message: 'Das Modell hat keine Antwort geliefert — bitte erneut versuchen.', source: 'upstream', retryable: true });
+              const message = finishReason === 'length'
+                ? 'Das Modell hat sein Ausgabelimit erreicht, bevor eine Antwort entstand — bitte die Frage enger fassen.'
+                : 'Das Modell hat keine Antwort geliefert — bitte erneut versuchen.';
+              await send('error', { message, source: 'upstream', retryable: true });
               return;
             }
             await send('final', { content: text, followups: suggestions?.followups ?? [] });

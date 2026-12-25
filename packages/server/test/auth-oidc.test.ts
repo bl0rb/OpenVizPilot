@@ -96,7 +96,7 @@ function oidcConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     environment: 'test',
     smtpUrl: null,
     smtpFrom: null,
-    watchEnabled: true, tableauMcp: null,
+    watchEnabled: true, shutdownTimeoutMs: 8_000, tableauMcp: null,
     licenseEnv,
     licenseTrustedKeys,
     leaseTrustedKeys: TEST_LEASE_TRUSTED_KEYS,
@@ -144,6 +144,7 @@ describe.skipIf(EE_STUB)('OIDC auth flow', () => {
     expect(cfg.clientId).toBe('ovp-ee-test');
     expect(cfg.redirectUri).toBe('https://chat.example.com/auth/callback');
     expect(cfg.authorizationEndpoint).toBe(`${idp.issuer}/authorize`);
+    expect(cfg.restrictedReason).toBeUndefined();
 
     // Ohne Token: 401 mit auth_required — für Chat, Modelle, Befehle, Memory.
     for (const p of ['/api/models', '/api/commands', '/api/memory']) {
@@ -248,7 +249,8 @@ describe.skipIf(EE_STUB)('own facts after the SSO licence ended', () => {
     const { app, as } = await ended();
     const cfg = await app.request('/api/auth/config');
     expect(cfg.status).toBe(200);
-    expect(await cfg.json()).toMatchObject({ mode: 'oidc', clientId: 'ovp-ee-test', redirectUri: 'https://chat.example.com/auth/callback' });
+    // Der Grund steht dabei: Die Admin-UI bietet diese Anmeldung dann nicht an.
+    expect(await cfg.json()).toMatchObject({ mode: 'oidc', clientId: 'ovp-ee-test', redirectUri: 'https://chat.example.com/auth/callback', restrictedReason: expect.stringMatching(/Single Sign-On ist deaktiviert/) });
 
     const verifier = 'v'.repeat(64);
     const redirectUri = 'https://chat.example.com/auth/callback';

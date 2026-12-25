@@ -1297,6 +1297,9 @@ export const adminPageHtml = `<!doctype html>
         if (result.data.mode === 'local') {
           document.getElementById('gate-user').hidden = false;
           document.getElementById('gate-user-login').hidden = false;
+        } else if (result.data.mode === 'oidc' && result.data.restrictedReason) {
+          // Der SSO-Login funktioniert nur noch für eigene Fakten und endete hier immer mit „Nicht autorisiert“.
+          if (!gateError.textContent) showBanner(gateError, result.data.restrictedReason + ' Hier bitte mit dem Admin-Zugang anmelden.', 'info');
         } else if (result.data.mode === 'oidc' && result.data.authorizationEndpoint && result.data.redirectUri) {
           ssoConfig = result.data;
           document.getElementById('gate-user').hidden = false;
@@ -1377,7 +1380,7 @@ export const adminPageHtml = `<!doctype html>
       'tableau-server-admin': function () { if (typeof loadTableauServer === 'function' && tableauServerConflict) loadTableauServer(false); else tableau(); },
       'models-admin': function () { if (!llmFormIsDirty()) loadLlmConfig(); models(); },
       'users-admin': function () { loadUsers(); loadUserAccess(); },
-      'mcp-admin': function () { if (typeof loadMcp === 'function' && !mcpDirty) loadMcp(); },
+      'mcp-admin': function () { if (typeof loadMcp === 'function' && (mcpConflict || !mcpDirty)) loadMcp(); },
       'commands-admin': function () { if (!commandsAreDirty()) loadCommands(); },
       'playbooks-admin': function () { if (!playbookIsDirty()) loadPlaybooks(); },
       'metrics-admin': function () { if (!metricsDirty) loadMetrics(); },
@@ -2685,11 +2688,15 @@ export const adminPageHtml = `<!doctype html>
     playbookKey.disabled = pending;
   }
 
-  window.addEventListener('beforeunload', function (event) {
+  function hasUnsavedChanges() {
     var enterpriseDirty = (typeof loadMcp === 'function' && mcpDirty)
       || (typeof loadTableauServer === 'function' && tableauServerDirty)
       || (typeof loadWatch === 'function' && watchIsDirty());
-    if (enterpriseDirty || playbookIsDirty() || commandsAreDirty() || metricsDirty || modelsAreDirty() || llmFormIsDirty()) { event.preventDefault(); event.returnValue = ''; }
+    return enterpriseDirty || playbookIsDirty() || commandsAreDirty() || metricsDirty || modelsAreDirty() || llmFormIsDirty();
+  }
+  var loggingOut = false;
+  window.addEventListener('beforeunload', function (event) {
+    if (!loggingOut && hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; }
   });
 
   function dashboardLabel(key) {
@@ -3587,15 +3594,21 @@ export const adminPageHtml = `<!doctype html>
   });
 
   document.getElementById('logout').addEventListener('click', function () {
-    // Delegierter Admin mit lokaler Sitzung: Sitzung serverseitig beenden; sonst Admin-Session.
+    if (hasUnsavedChanges() && !confirm('Ungespeicherte Änderungen verwerfen und abmelden?')) return;
+    loggingOut = true;
+    // Delegierter Admin mit lokaler Sitzung: Sitzung serverseitig beenden; sonst Admin-Session. keepalive,
+    // weil die Seite gleich neu lädt.
     if (adminMe && adminMe.role === 'delegated') {
-      if (adminMe.provider === 'local') fetch('/api/auth/logout', { method: 'POST', headers: { authorization: 'Bearer ' + getToken() } }).catch(function () { /* Sitzung läuft sonst ab */ });
+      if (adminMe.provider === 'local') fetch('/api/auth/logout', { method: 'POST', keepalive: true, headers: { authorization: 'Bearer ' + getToken() } }).catch(function () { /* Sitzung läuft sonst ab */ });
     } else {
-      adminFetch('/logout', { method: 'POST' }).catch(function () { /* Session ist ohnehin weg */ });
+      adminFetch('/logout', { method: 'POST', keepalive: true }).catch(function () { /* Session ist ohnehin weg */ });
     }
     adminMe = null;
     clearToken();
-    showGate();
+    app.style.display = 'none';
+    // Neu laden verwirft alle Eingaben (auch einen getippten API-Key): Die nächste Person am selben Tab
+    // darf sie weder sehen noch mitspeichern. Nach einer abgelaufenen Sitzung bleiben sie dagegen stehen.
+    window.location.reload();
   });
 
   if (getToken()) {

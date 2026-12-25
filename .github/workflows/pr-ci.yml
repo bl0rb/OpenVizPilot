@@ -172,19 +172,36 @@ jobs:
             exit 1
           fi
 
-      - name: Render Helm chart passes OIDC secret and MCP audience without auth.mode
+      - name: Render Helm chart binds the OIDC secret to its issuer and client, also without auth.mode
         run: |
-          out=$(helm template test charts/openvizpilot \
-            --set llm.baseUrl=http://litellm:4000 \
-            --set llm.apiKey=ci-render-check \
-            --set app.defaultModel=test-model \
-            --set oidc.clientSecretSecret.existingSecret=oidc-client \
+          args=(test charts/openvizpilot
+            --set llm.baseUrl=http://litellm:4000
+            --set llm.apiKey=ci-render-check
+            --set app.defaultModel=test-model
+            --set oidc.clientSecretSecret.existingSecret=oidc-client
             --set oidc.mcpAudience=api://mcp)
-          for expected in 'name: OVP_OIDC_CLIENT_SECRET' 'name: OVP_OIDC_MCP_AUDIENCE' 'enableServiceLinks: false'; do
+          out=$(helm template "${args[@]}" --set oidc.issuer=https://idp.example.com --set oidc.clientId=ci-client)
+          for expected in 'name: OVP_OIDC_CLIENT_SECRET' 'name: OVP_OIDC_ISSUER' 'name: OVP_OIDC_CLIENT_ID' 'name: OVP_OIDC_MCP_AUDIENCE' 'enableServiceLinks: false'; do
             grep -qF "$expected" <<< "$out" || { echo "missing $expected"; exit 1; }
           done
-          if grep -q 'name: OVP_OIDC_ISSUER' <<< "$out"; then
-            echo "expected no OIDC issuer without auth.mode=oidc"
+          if helm template "${args[@]}" > /dev/null 2>&1 || helm template "${args[@]}" --set oidc.issuer=https://idp.example.com > /dev/null 2>&1; then
+            echo "expected render to fail for an OIDC client secret without issuer and client id"
+            exit 1
+          fi
+
+      - name: Render Helm chart keeps the pod reachable while it is being removed
+        run: |
+          args=(test charts/openvizpilot
+            --set llm.baseUrl=http://litellm:4000
+            --set llm.apiKey=ci-render-check
+            --set app.defaultModel=test-model)
+          out=$(helm template "${args[@]}" --set shutdown.preStopSeconds=15 --set shutdown.timeoutSeconds=40)
+          for expected in 'command: ["sleep", "15"]' 'terminationGracePeriodSeconds: 60'; do
+            grep -qF "$expected" <<< "$out" || { echo "missing $expected"; exit 1; }
+          done
+          grep -A1 'name: OVP_SHUTDOWN_TIMEOUT_SECONDS' <<< "$out" | grep -qF 'value: "40"' || { echo "wrong shutdown timeout"; exit 1; }
+          if helm template "${args[@]}" --set shutdown.preStopSeconds=0 | grep -q 'preStop'; then
+            echo "expected no preStop hook with preStopSeconds=0"
             exit 1
           fi
 

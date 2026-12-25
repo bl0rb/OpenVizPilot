@@ -27,7 +27,7 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-async function start(): Promise<{ port: number; exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }> }> {
+async function start(env: Record<string, string> = {}): Promise<{ port: number; exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }> }> {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openvizpilot-shutdown-'));
   // Leere .env im Arbeitsverzeichnis: Die des Entwicklers im Repo-Root darf hier nicht wirken.
   fs.writeFileSync(path.join(tmpDir, '.env'), '');
@@ -37,7 +37,7 @@ async function start(): Promise<{ port: number; exited: Promise<{ code: number |
     env: {
       PATH: process.env.PATH, HOME: tmpDir, TMPDIR: process.env.TMPDIR, PORT: String(port),
       OVP_LLM_BASE_URL: 'http://127.0.0.1:1', OVP_LLM_API_KEY: 'test', OVP_DEFAULT_MODEL: 'test',
-      OVP_ADMIN_TOKEN: 'geheim', OVP_AUTH_MODE: 'local', OVP_DATABASE_PATH: path.join(tmpDir, 'memory.db'), OVP_LOG_LEVEL: 'info',
+      OVP_ADMIN_TOKEN: 'geheim', OVP_AUTH_MODE: 'local', OVP_DATABASE_PATH: path.join(tmpDir, 'memory.db'), OVP_LOG_LEVEL: 'info', ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -78,5 +78,37 @@ describe('shutdown on SIGTERM', () => {
     const elapsed = Date.now() - started;
     expect(elapsed).toBeGreaterThan(2_000);
     expect(elapsed).toBeLessThan(10_000);
+  }, 40_000);
+
+  it('does not wait for a kept-alive connection that a proxy leaves open after its request', async () => {
+    const { port, exited } = await start();
+    const agent = new http.Agent({ keepAlive: true });
+    // Anfrage läuft beim SIGTERM noch und endet kurz danach; die Verbindung bliebe danach offen.
+    const body = '{"username":"a","password":"b"}';
+    const request = http.request({ port, host: '127.0.0.1', agent, method: 'POST', path: '/api/auth/login', headers: { 'content-type': 'application/json', 'content-length': String(body.length) } });
+    const answered = new Promise<number>((resolve, reject) => { request.on('response', (res) => { res.resume(); resolve(res.statusCode!); }); request.on('error', reject); });
+    request.write(body.slice(0, 5));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const started = Date.now();
+    child!.kill('SIGTERM');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    request.end(body.slice(5));
+    expect(await answered).toBe(401);
+    expect(await exited).toEqual({ code: 0, signal: null });
+    expect(Date.now() - started).toBeLessThan(4_000);
+    agent.destroy();
+  }, 40_000);
+
+  it('uses the configured limit, so Kubernetes can grant running answers more time than Docker', async () => {
+    const { port, exited } = await start({ OVP_SHUTDOWN_TIMEOUT_SECONDS: '1' });
+    const request = http.request({ port, host: '127.0.0.1', method: 'POST', path: '/api/auth/login', headers: { 'content-type': 'application/json', 'content-length': '100' } });
+    request.on('error', () => undefined);
+    request.write('{');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const started = Date.now();
+    child!.kill('SIGTERM');
+    expect(await exited).toEqual({ code: 0, signal: null });
+    expect(Date.now() - started).toBeGreaterThan(700);
+    expect(Date.now() - started).toBeLessThan(6_000);
   }, 40_000);
 });

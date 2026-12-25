@@ -337,13 +337,15 @@ export interface AdminPage {
   warnsOnClose(): boolean;
   confirms: string[];
   confirmAnswer: boolean;
+  /** So oft hat das Skript die Seite neu geladen (hier nur gezählt, das DOM bleibt stehen). */
+  reloads: number;
 }
 
 /**
  * Seite angemeldet öffnen. `enterprise: false` führt das Skript ohne die Enterprise-Skripte aus —
  * dieselbe Lage wie im Core-Build, dessen ee-Paket dafür leere Strings liefert.
  */
-export async function openAdminPage(options: { enterprise?: boolean; routes?: Record<string, Reply>; hash?: string } = {}): Promise<AdminPage> {
+export async function openAdminPage(options: { enterprise?: boolean; routes?: Record<string, Reply>; hash?: string; signedIn?: boolean } = {}): Promise<AdminPage> {
   let script = adminPageHtml.match(/<script>([^]*)<\/script>/)![1]!;
   if (options.enterprise === false) {
     for (const part of [mcpAdminScript, tableauAdminScript, watchAdminScript]) script = script.replace(part, () => '');
@@ -354,6 +356,7 @@ export async function openAdminPage(options: { enterprise?: boolean; routes?: Re
   let hash = options.hash ?? '';
   const location = {
     origin: 'http://localhost:18080',
+    reload() { page.reloads += 1; },
     get hash() { return hash; },
     set hash(value: string) {
       const next = value.startsWith('#') ? value : `#${value}`;
@@ -373,7 +376,7 @@ export async function openAdminPage(options: { enterprise?: boolean; routes?: Re
     calls.push(call);
     const route = routes[`${call.method} ${path}`] ?? routes[`${call.method} ${path.split('?')[0]}`];
     if (!route) return jsonReply(404, { error: `Keine Mock-Antwort für ${call.method} ${path}` })();
-    const answer = typeof route === 'function' ? route(call) : route;
+    const answer = typeof route === 'function' ? await route(call) : route;
     return answer instanceof Response ? answer : jsonReply(200, answer)();
   };
 
@@ -401,9 +404,10 @@ export async function openAdminPage(options: { enterprise?: boolean; routes?: Re
     },
     confirms: [],
     confirmAnswer: true,
+    reloads: 0,
   };
   const confirm = (message: string) => { page.confirms.push(message); return page.confirmAnswer; };
-  const storage = new Map([['openvizpilotAdminToken', 'test-token']]);
+  const storage = new Map(options.signedIn === false ? [] : [['openvizpilotAdminToken', 'test-token'] as const]) as Map<string, string>;
   const window = {
     location,
     confirm,

@@ -12,7 +12,7 @@ function config(): AppConfig {
     port: 3000, allowedOrigins: [], serveStaticDir: null, apiAuthToken: null, adminToken: null,
     memoryDatabaseUrl: null, memoryDbPath: null, memoryModel: 'memory', scopeGuardEnabled: false, scopeModel: 'scope',
     logLevel: 'error', authMode: 'none', publicUrl: null, oidc: null, telemetryEndpoint: '', appVersion: 'test', environment: 'test', licenseEnv: {},
-    smtpUrl: null, smtpFrom: null, watchEnabled: true, tableauMcp: null,
+    smtpUrl: null, smtpFrom: null, watchEnabled: true, shutdownTimeoutMs: 8_000, tableauMcp: null,
   };
 }
 
@@ -148,6 +148,11 @@ describe('POST /api/desktop/chat', () => {
     expect(events.slice(-2).map((e) => e.event)).toEqual(['notice', 'error']);
     expect(events.at(-1)!.data).toMatchObject({ source: 'upstream', retryable: true });
     expect(events.some((e) => e.event === 'final' || e.event === 'done')).toBe(false);
+  });
+
+  it.skipIf(EE_STUB)('names the output limit when it was used up before any answer', async () => {
+    const { text } = await run({ oidc: user, tableau: { availableSites: async () => [SITE] }, rounds: [[textChunk('', 'length')]] });
+    expect(parseEvents(text).at(-1)).toMatchObject({ event: 'error', data: { message: expect.stringContaining('Ausgabelimit'), retryable: true } });
   });
 
   it.skipIf(EE_STUB)('reports a stream that ends without a finish_reason as an error instead of a final answer', async () => {

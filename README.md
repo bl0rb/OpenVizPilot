@@ -200,7 +200,7 @@ The chart never needs a secret in `values.yaml`: every sensitive value is read f
 | `OVP_LLM_API_KEY` | `llm.apiKeySecret.{existingSecret,key}` | yes | API key for the OpenAI-compatible LLM endpoint |
 | `OVP_API_AUTH_TOKEN` | `app.authTokenSecret.{existingSecret,key}` | `auth.mode=token` | Shared bearer token the extension sends to `/api/*` |
 | `OVP_ADMIN_TOKEN` | `app.adminTokenSecret.{existingSecret,key}` | token-mode admin | Initial admin for `/admin`; leave unset with memory enabled for password mode |
-| `OVP_OIDC_CLIENT_SECRET` | `oidc.clientSecretSecret.{existingSecret,key}` | confidential OIDC clients | Client secret for Entra ID / Keycloak (public PKCE clients need none) |
+| `OVP_OIDC_CLIENT_SECRET` | `oidc.clientSecretSecret.{existingSecret,key}` | confidential OIDC clients | Client secret for Entra ID / Keycloak (public PKCE clients need none); the chart requires `oidc.issuer` and `oidc.clientId` with it, because the secret is only sent to that client |
 | `OVP_LICENSE` | `license.{existingSecret,key}` | Enterprise | Signed licence key |
 | `OVP_DATABASE_URL` | `memory.database.external.{existingSecret,key}` | `memory.database.mode=external` | Postgres URI (`postgresql://user:pass@host:5432/db`); with `mode=cnpg` the operator's `<release>-db-app`/`uri` is used |
 | `OVP_SECRET_KEY` | `app.secretKeySecret.{existingSecret,key}` | secrets entered in the admin UI | ≥ 32 characters (`openssl rand -hex 32`); encrypts secrets entered in the admin UI at rest (AES-256-GCM): Tableau Connected-App secrets, the OIDC client secret and an overridden LLM API key |
@@ -225,6 +225,7 @@ The chart never needs a secret in `values.yaml`: every sensitive value is read f
 | `OVP_MEMORY_MODEL` | `memory.model` | Model for memory summaries |
 | `OVP_SCOPE_GUARD`, `OVP_SCOPE_MODEL` | `app.scopeGuard`, `app.scopeModel` | Off-topic guard and its model |
 | `OVP_LOG_LEVEL`, `PORT` | `app.logLevel`, `containerPort` | Logging and container port |
+| `OVP_SHUTDOWN_TIMEOUT_SECONDS` | `shutdown.timeoutSeconds` | Time running answers get after SIGTERM (default 8, in the chart 25); `shutdown.preStopSeconds` (default 5) keeps the pod reachable until it is removed from the Service |
 
 Example with one Secret synced from the vault:
 

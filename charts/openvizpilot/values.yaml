@@ -206,6 +206,14 @@ readinessProbe:
   initialDelaySeconds: 3
   periodSeconds: 5
 
+# Beenden eines Pods (Rollout, Scale-down, Node-Drain).
+shutdown:
+  # So lange nimmt der Pod noch Anfragen an, bis Service und Ingress ihn ausgetragen haben.
+  # 0 = keine Pause. Ein ALB mit target-type: ip braucht oft länger (z. B. 15).
+  preStopSeconds: 5
+  # Danach: Frist für laufende Antworten (OVP_SHUTDOWN_TIMEOUT_SECONDS). Was länger dauert, bricht ab.
+  timeoutSeconds: 25
+
 # Eigene CA (interne PKI) für alle ausgehenden TLS-Verbindungen der Middleware
 # (LLM-Endpunkt, OIDC, Tableau Server, MCP …); ergänzt die eingebauten
 # Stammzertifikate (NODE_EXTRA_CA_CERTS). Entweder ConfigMap ODER Secret, der Key
@@ -248,7 +256,8 @@ oidc:
   clientId: ""
   scopes: "openid profile email"
   # Pflicht bei Microsoft Entra ID (Plattform "Web"); bei Keycloak nur für confidential clients
-  # ("Client authentication: On") — public clients (PKCE) brauchen keins.
+  # ("Client authentication: On") — public clients (PKCE) brauchen keins. Verlangt issuer und
+  # clientId, auch wenn SSO in der Admin-UI eingerichtet wird: Das Secret geht nur an diesen Client.
   clientSecretSecret:
     existingSecret: ""
     key: OVP_OIDC_CLIENT_SECRET

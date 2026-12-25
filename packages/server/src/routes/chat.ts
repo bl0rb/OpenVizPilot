@@ -124,6 +124,8 @@ export function createChatRoute(
   hasEeFeature: (feature: EeFeature) => Promise<boolean>,
   mcp: McpService | null = null,
   tableau: TableauService | null = null,
+  /** Meldet eine Fakten-Extraktion an, damit der Shutdown auf sie wartet (app.ts). */
+  trackExtraction: (task: Promise<void>) => void = () => undefined,
 ): Hono<AuthVariables> {
   const app = new Hono<AuthVariables>();
 
@@ -155,14 +157,14 @@ export function createChatRoute(
       const oidcUser = c.get('oidcUser');
       const req = authUser ? { ...parsedReq, userId: authUser } : parsedReq;
       // Ohne Lizenz mit "memory" wird nichts gelesen und später nichts extrahiert — der Chat läuft
-      // unverändert, nur ohne Personalisierung. Die Änderungsmarke gilt ab hier, vor allen
+      // unverändert, nur ohne Personalisierung. Die Löschmarke gilt ab hier, vor allen
       // Modellaufrufen: Löscht die Person (oder der Admin ihr Konto) während der Antwort, schreibt
       // die Extraktion am Ende nichts mehr. Marke nicht lesbar = keine Extraktion.
       const memoryLicensed = personalizationStore !== null && req.userId ? await hasEeFeature('memory') : false;
-      let memoryEpoch: number | null = null;
+      let memoryDeletionEpoch: number | null = null;
       if (personalizationStore && req.userId && memoryLicensed) {
         try {
-          memoryEpoch = await personalizationStore.epoch(req.userId);
+          memoryDeletionEpoch = await personalizationStore.deletionEpoch(req.userId);
         } catch (err) {
           logger.warn('memory epoch read failed', { name: err instanceof Error ? err.name : 'unknown' });
         }
@@ -453,16 +455,16 @@ export function createChatRoute(
                 }
                 // Fakten-Extraktion nur am Turn-ENDE (nicht nach Tool-Runden),
                 // fire-and-forget mit günstigem Modell.
-                if (personalizationStore && req.userId && memoryEpoch !== null && data.finishReason !== 'tool_calls') {
-                  extractFactsInBackground({
+                if (personalizationStore && req.userId && memoryDeletionEpoch !== null && data.finishReason !== 'tool_calls') {
+                  trackExtraction(extractFactsInBackground({
                     client,
                     model: config.memoryModel,
                     store: personalizationStore,
                     userId: req.userId,
                     messages: req.messages,
-                    epoch: memoryEpoch,
+                    deletionEpoch: memoryDeletionEpoch,
                     logger,
-                  });
+                  }));
                 }
                 await stream.writeSSE({ event: 'done', data: JSON.stringify(data) });
               },

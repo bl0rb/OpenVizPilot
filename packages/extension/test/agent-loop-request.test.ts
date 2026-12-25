@@ -21,6 +21,8 @@ let mixedToolsNext = false;
 let toolLoopActive = false;
 /** true = das Modell ignoriert toolChoice 'none' und liefert statt des Fazits wieder nur Tool-Calls. */
 let ignoresToolChoice = false;
+/** true = das Modell verbraucht sein Ausgabelimit, ohne Text zu liefern. */
+let hitsLengthLimit = false;
 const localCall = { id: 'local-call', type: 'function', function: { name: 'get_selected_marks', arguments: '{"worksheet":"Map"}' } };
 const externalCall = { id: 'external-call', type: 'function', function: { name: 'mcp__web__search', arguments: '{"query":"Berlin"}' } };
 /** > 1 = so viele parallele Tool-Calls je Runde, sonst nur loopCall. */
@@ -36,6 +38,10 @@ vi.mock('../src/chat/sse-client', () => ({
     if (failNext) {
       failNext = false;
       yield { event: 'error', data: { message: 'kaputt', source: 'upstream', retryable: true } };
+      return;
+    }
+    if (hitsLengthLimit) {
+      yield { event: 'done', data: { finishReason: 'length' } };
       return;
     }
     if (mixedToolsNext) {
@@ -398,6 +404,17 @@ describe('ChatSession within the server limits', () => {
 });
 
 describe('ChatSession.runTurn — leere Antwort', () => {
+  it('names the output limit as the cause when it was used up before any answer', async () => {
+    hitsLengthLimit = true;
+    try {
+      const cb = callbacks();
+      await new ChatSession().runTurn('Warum?', { backendUrl: '', getContext: async () => '# ctx', executeTool: async () => 'ok' }, cb);
+      expect(cb.onError).toHaveBeenCalledWith(t('app.chat.emptyAnswerLength'), true);
+    } finally {
+      hitsLengthLimit = false;
+    }
+  });
+
   it('reports it as a retryable error when the model ignores toolChoice "none", and keeps the history valid', async () => {
     captured.length = 0;
     toolLoopActive = true;

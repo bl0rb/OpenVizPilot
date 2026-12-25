@@ -266,12 +266,25 @@ export function App(props: { dashboard: Dashboard }) {
     if (featuresLoaded && mode === 'investigate-estate' && !features.serverData) setMode('investigate');
   }, [mode, features.serverData, featuresLoaded, setMode]);
 
+  /** Fehler rund um die Anmeldung, bei dem ein neuer Versuch möglich bleibt (Same-Window-Login, Identity-Provider kurz weg). */
+  const [loginError, setLoginError] = useState<string | null>(null);
+  /** Letzte fehlerfreie Anmeldekonfiguration samt Backend, von dem sie stammt. */
+  const workingAuthConfigRef = useRef<{ baseUrl: string; config: AuthConfigResponse } | null>(null);
   useEffect(() => {
     let cancelled = false;
     void fetchAuthConfig(baseUrl).then((config) => {
+      if (cancelled) return;
+      const working = workingAuthConfigRef.current;
+      if (config.error && working?.baseUrl === baseUrl && working.config.mode === config.mode) {
+        // Kurzer Ausfall des Identity-Providers beim erneuten Laden: Mit der Fehlerantwort zeigte das
+        // Login-Gate keinen Anmeldeknopf mehr. Konfiguration behalten, den Grund daneben zeigen.
+        setLoginError(config.error);
+        return;
+      }
+      workingAuthConfigRef.current = config.error ? null : { baseUrl, config };
       // Unverändert dieselbe Referenz behalten: Sonst startete ein 401 die Prüfung
       // unten sofort neu und liefe mit dem nächsten 401 im Kreis.
-      if (!cancelled) setAuthConfig((current) => (JSON.stringify(current) === JSON.stringify(config) ? current : config));
+      setAuthConfig((current) => (JSON.stringify(current) === JSON.stringify(config) ? current : config));
     });
     return () => {
       cancelled = true;
@@ -293,7 +306,6 @@ export function App(props: { dashboard: Dashboard }) {
   }, [endSession, resetConversation]);
 
   // Same-Window-SSO-Login (Popup blockiert) beim Start abschließen.
-  const [loginError, setLoginError] = useState<string | null>(null);
   const onLoggedIn = useCallback((next: AuthSession) => {
     saveSession(baseUrl, next);
     setActiveSession({ baseUrl, session: next });

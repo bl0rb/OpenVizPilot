@@ -25,6 +25,8 @@ spec:
       # Kubernetes setzt sonst je Service <NAME>_PORT=tcp://… — ein Service "ovp" ergäbe ein
       # ungültiges OVP_PORT, und die Middleware startet nicht.
       enableServiceLinks: false
+      # Pause vor SIGTERM + Frist für laufende Antworten + Reserve zum Aufräumen, erst dann SIGKILL.
+      terminationGracePeriodSeconds: {{ add (int .Values.shutdown.preStopSeconds) (int .Values.shutdown.timeoutSeconds) 5 }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -97,6 +99,8 @@ spec:
               value: {{ .Chart.AppVersion | quote }}
             - name: OVP_LOG_LEVEL
               value: {{ .Values.app.logLevel | quote }}
+            - name: OVP_SHUTDOWN_TIMEOUT_SECONDS
+              value: {{ int .Values.shutdown.timeoutSeconds | quote }}
             {{- if not .Values.app.scopeGuard }}
             - name: OVP_SCOPE_GUARD
               value: "off"
@@ -125,17 +129,26 @@ spec:
             - name: OVP_AUTH_MODE
               value: {{ . | quote }}
             {{- end }}
+            # Unabhängig von auth.mode: SSO darf auch in der Admin-UI eingeschaltet sein. Das Client-Secret
+            # nur zusammen mit Issuer und Client-ID — daran bindet die Middleware es; ohne sie ginge es an
+            # jeden in der Admin-UI eingetragenen Identity-Provider.
             {{- if eq .Values.auth.mode "oidc" }}
+            {{- $_ := required "oidc.issuer ist Pflicht bei auth.mode=oidc" .Values.oidc.issuer }}
+            {{- $_ := required "oidc.clientId ist Pflicht bei auth.mode=oidc" .Values.oidc.clientId }}
+            {{- end }}
+            {{- if and .Values.oidc.clientSecretSecret.existingSecret (not (and .Values.oidc.issuer .Values.oidc.clientId)) }}
+            {{- fail "oidc.clientSecretSecret braucht oidc.issuer und oidc.clientId — das Client-Secret wird nur an diesen Identity-Provider gesendet. Ohne SSO den Eintrag entfernen." }}
+            {{- end }}
+            {{- if and .Values.oidc.issuer .Values.oidc.clientId }}
             - name: OVP_OIDC_PROVIDER
               value: {{ .Values.oidc.provider | quote }}
             - name: OVP_OIDC_ISSUER
-              value: {{ required "oidc.issuer ist Pflicht bei auth.mode=oidc" .Values.oidc.issuer | quote }}
+              value: {{ .Values.oidc.issuer | quote }}
             - name: OVP_OIDC_CLIENT_ID
-              value: {{ required "oidc.clientId ist Pflicht bei auth.mode=oidc" .Values.oidc.clientId | quote }}
+              value: {{ .Values.oidc.clientId | quote }}
             - name: OVP_OIDC_SCOPES
               value: {{ .Values.oidc.scopes | quote }}
             {{- end }}
-            # Unabhängig von auth.mode: SSO darf auch in der Admin-UI eingerichtet sein.
             {{- with .Values.oidc.clientSecretSecret.existingSecret }}
             - name: OVP_OIDC_CLIENT_SECRET
               valueFrom:
@@ -260,6 +273,12 @@ spec:
             - name: {{ printf "%s_ORIGIN" .env | quote }}
               value: {{ .origin | quote }}
             {{- end }}
+          {{- if int .Values.shutdown.preStopSeconds }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", {{ int .Values.shutdown.preStopSeconds | quote }}]
+          {{- end }}
           livenessProbe:
             {{- toYaml .Values.livenessProbe | nindent 12 }}
           readinessProbe:

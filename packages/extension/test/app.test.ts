@@ -204,6 +204,38 @@ describe('Sitzung und Backend', () => {
     expect(calls.filter((c) => c.url === '/api/session').length).toBeLessThanOrEqual(2);
   });
 
+  it.skipIf(EE_STUB)('behält den Anmeldeknopf, wenn der Identity-Provider beim Ablauf der Sitzung gerade ausfällt', async () => {
+    const oidc: AuthConfigResponse = { mode: 'oidc', providerLabel: 'Test-IdP', redirectUri: 'https://chat.example.com/auth/callback' };
+    const loginButton = () => button(t('login.oidcButton', undefined, { provider: 'Test-IdP' }));
+    sessionStorage.setItem('openvizpilot.session:https://chat.example.com', JSON.stringify({ token: 'tok-alice', expiresAt: Date.now() + 3_600_000, user: {} }));
+    backend.config = oidc;
+    await mount();
+    await vi.waitFor(() => expect(field(composer)).toBeDefined());
+
+    backend.config = { mode: 'oidc', error: 'Identity-Provider nicht erreichbar' };
+    backend.session = () => denied(401);
+    const before = calls.filter((c) => c.url === '/api/auth/config').length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(calls.filter((c) => c.url === '/api/auth/config').length).toBeGreaterThan(before));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(loginButton()).toBeDefined();
+    expect(text()).toContain('Identity-Provider nicht erreichbar');
+  });
+
+  it.skipIf(EE_STUB)('zeigt den Fehler eines anderen Backends, statt dessen Vorgänger weiterzuverwenden', async () => {
+    backend.config = { mode: 'oidc', providerLabel: 'Test-IdP', redirectUri: 'https://chat.example.com/auth/callback' };
+    await mount();
+    await vi.waitFor(() => expect(text()).toContain(t('login.required')));
+    backend.config = { mode: 'oidc', error: 'Identity-Provider nicht erreichbar' };
+    await click(t('app.header.settingsTitle'));
+    await type((el) => el.attributes.placeholder === t('settings.backendUrlPlaceholder'), FOREIGN);
+    await vi.waitFor(() => expect(text()).toContain(t('settings.unsavedChanges')));
+    await click(t('settings.saveButton'));
+    await vi.waitFor(() => expect(calls.some((c) => c.url === `${FOREIGN}/api/auth/config`)).toBe(true));
+    await click(t('settings.backToChat'));
+    await vi.waitFor(() => expect(text()).toContain('Identity-Provider nicht erreichbar'));
+  });
+
   it.skipIf(EE_STUB)('lässt nach einem gescheiterten Same-Window-Login einen neuen Versuch zu', async () => {
     backend.config = { mode: 'oidc', providerLabel: 'Test-IdP', redirectUri: 'https://chat.example.com/auth/callback' };
     window.location.hash = '#openvizpilot-oidc&error=access_denied&state=unbekannt';

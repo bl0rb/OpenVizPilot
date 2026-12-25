@@ -423,6 +423,7 @@ export interface PersonalizationStore {
   deleteAll(userId: string): Promise<number>;
   deleteUserData(userId: string): Promise<void>;
   epoch(userId: string): Promise<number>;
+  deletionEpoch(userId: string): Promise<number>;
   replaceFactsIfUnchanged(userId: string, facts: string[], expectedEpoch: number): Promise<boolean>;
   getPrefs(userId: string, dashboardKey: string): Promise<Record<string, unknown> | null>;
   setPrefs(userId: string, dashboardKey: string, prefs: Record<string, unknown>): Promise<void>;
@@ -443,6 +444,9 @@ function emptyPersonalizationStore(): PersonalizationStore {
       /* no-op */
     },
     async epoch() {
+      return 0;
+    },
+    async deletionEpoch() {
       return 0;
     },
     async replaceFactsIfUnchanged() {
@@ -466,7 +470,7 @@ export function createPgPersonalizationStore(_pool: unknown, _logger?: unknown):
 }
 
 /** Ohne Lizenz extrahiert die Middleware nie Fakten aus dem Gespräch. */
-export function extractFactsInBackground(_input: unknown): void {
+export async function extractFactsInBackground(_input: unknown): Promise<void> {
   /* no-op */
 }
 
@@ -890,7 +894,7 @@ export class TableauService {
     /* no-op */
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     /* no-op — kein Timer läuft */
   }
 }
@@ -1082,7 +1086,7 @@ export class WatchEngine {
     /* no-op — Watch ist eine Enterprise-Funktion */
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     /* no-op */
   }
 }

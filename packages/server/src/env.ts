@@ -78,6 +78,8 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   /** Override für PORT (Plattform-Konvention bleibt PORT, z. B. Kubernetes/Cloud Run). */
   OVP_PORT: z.coerce.number().int().min(1).max(65535).optional(),
+  /** Frist in Sekunden für laufende Antworten nach SIGTERM. Default unter Dockers 10 s bis SIGKILL; das Helm-Chart setzt sie höher. */
+  OVP_SHUTDOWN_TIMEOUT_SECONDS: emptyAsUnset(z.coerce.number().int().min(1).max(3600).default(8)),
   OVP_ALLOWED_ORIGINS: z.string().optional(),
   OVP_SERVE_STATIC_DIR: z.string().optional(),
   OVP_API_AUTH_TOKEN: z.string().optional(),
@@ -127,6 +129,8 @@ export interface AppConfig {
   /** null = keine Einschränkung (alles, was der Proxy meldet) */
   modelAllowlist: string[] | null;
   port: number;
+  /** Obergrenze für das Beenden nach SIGTERM (index.ts). */
+  shutdownTimeoutMs: number;
   allowedOrigins: string[];
   serveStaticDir: string | null;
   /** null = /api/* ist offen (dann Zugriff über Netzwerk/Reverse Proxy beschränken!) */
@@ -277,6 +281,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): AppConfig {
     defaultModel: e.OVP_DEFAULT_MODEL,
     modelAllowlist: allowlist.length > 0 ? allowlist : null,
     port: e.OVP_PORT ?? e.PORT,
+    shutdownTimeoutMs: e.OVP_SHUTDOWN_TIMEOUT_SECONDS * 1000,
     allowedOrigins: splitCsv(e.OVP_ALLOWED_ORIGINS),
     serveStaticDir: e.OVP_SERVE_STATIC_DIR?.trim() ? e.OVP_SERVE_STATIC_DIR.trim() : null,
     apiAuthToken,

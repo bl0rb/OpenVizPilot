@@ -71,7 +71,8 @@ export function createAuthRoutes(deps: { authState: AuthStateProvider; store: Me
     }
     if (state.mode !== 'oidc' || !oidc) return c.json({ mode: state.mode } satisfies AuthConfigResponse);
     const result = await oidcConfigResponse(oidc, state.publicUrl, c.req.url, log);
-    return c.json(result.body, result.status);
+    const restricted = !state.oidc && state.blockedReason && !result.body.error ? { restrictedReason: state.blockedReason } : {};
+    return c.json({ ...result.body, ...restricted } satisfies AuthConfigResponse, result.status);
   });
 
   app.post('/login', async (c) => {

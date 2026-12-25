@@ -281,7 +281,7 @@ export class ChatSession {
           const { text: finalText, suggestions } = extractSuggestions(assistantText);
           // z. B. wenn ein Provider toolChoice "none" ignoriert und statt Text wieder Tool-Calls liefert.
           if (!finalText.trim() && !suggestions) {
-            cb.onError(t('app.chat.emptyAnswer'), true);
+            cb.onError(t(doneData?.finishReason === 'length' ? 'app.chat.emptyAnswerLength' : 'app.chat.emptyAnswer'), true);
             return;
           }
           messages.push({ role: 'assistant', content: finalText.slice(0, MAX_MESSAGE_CHARS) });

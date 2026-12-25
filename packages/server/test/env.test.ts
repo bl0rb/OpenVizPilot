@@ -1,4 +1,4 @@
-import { EE_STUB, WatchEngine } from '@openvizpilot/ee/server';
+import { EE_STUB, TableauService, WatchEngine } from '@openvizpilot/ee/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app';
 import { LEGACY_ENV_NAMES, loadEnv } from '../src/env';
@@ -161,10 +161,35 @@ describe('Watch (W6): SMTP env and enable switch', () => {
     vi.unstubAllEnvs();
   });
 
+  it.skipIf(EE_STUB)('keeps Tableau usable for running answers at the start of a shutdown and stops it only at the end', async () => {
+    const tableau = vi.spyOn(TableauService.prototype, 'stop');
+    let watchDone!: () => void;
+    const watch = vi.spyOn(WatchEngine.prototype, 'stop').mockReturnValue(new Promise((resolve) => { watchDone = resolve; }));
+    const { beginShutdown, finishBackgroundWork } = createApp({ ...loadEnv(baseEnv({ OVP_DATABASE_PATH: ':memory:', OVP_LOG_LEVEL: 'error' })), telemetryEndpoint: '' });
+    beginShutdown();
+    expect(watch).toHaveBeenCalled();
+    expect(tableau).not.toHaveBeenCalled();
+    const finished = finishBackgroundWork();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(tableau).not.toHaveBeenCalled();
+    watchDone();
+    await finished;
+    expect(tableau).toHaveBeenCalledTimes(1);
+  });
+
   it('treats OVP_WATCH_ENABLED=false as disabled and an empty value as unset (default on)', () => {
     expect(loadEnv(baseEnv({ OVP_WATCH_ENABLED: 'false' })).watchEnabled).toBe(false);
     expect(loadEnv(baseEnv({ OVP_WATCH_ENABLED: 'true' })).watchEnabled).toBe(true);
     expect(loadEnv(baseEnv({ OVP_WATCH_ENABLED: '' })).watchEnabled).toBe(true);
+  });
+});
+
+describe('OVP_SHUTDOWN_TIMEOUT_SECONDS', () => {
+  it('defaults to 8 s, treats an empty value as unset and rejects nonsense', () => {
+    expect(loadEnv(baseEnv()).shutdownTimeoutMs).toBe(8_000);
+    expect(loadEnv(baseEnv({ OVP_SHUTDOWN_TIMEOUT_SECONDS: '' })).shutdownTimeoutMs).toBe(8_000);
+    expect(loadEnv(baseEnv({ OVP_SHUTDOWN_TIMEOUT_SECONDS: '25' })).shutdownTimeoutMs).toBe(25_000);
+    for (const value of ['0', '-1', 'bald', '3601']) expect(() => loadEnv(baseEnv({ OVP_SHUTDOWN_TIMEOUT_SECONDS: value })), value).toThrow(/OVP_SHUTDOWN_TIMEOUT_SECONDS/);
   });
 });
 

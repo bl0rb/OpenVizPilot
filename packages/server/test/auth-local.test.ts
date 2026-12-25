@@ -54,7 +54,7 @@ function localConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     environment: 'test',
     smtpUrl: null,
     smtpFrom: null,
-    watchEnabled: true, tableauMcp: null,
+    watchEnabled: true, shutdownTimeoutMs: 8_000, tableauMcp: null,
     ...testLicenseEnv(['savedQueries']),
     ...overrides,
   };

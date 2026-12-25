@@ -167,7 +167,10 @@ OVP_PUBLIC_URL=https://<middleware>
 ```
 
 `OVP_OIDC_CLIENT_SECRET` gilt auch, wenn Issuer und Client-ID in der Admin-UI eingetragen sind, solange dort
-kein eigenes Secret gespeichert ist und die Env nicht auf einen anderen Issuer oder Client zeigt.
+kein eigenes Secret gespeichert ist und die Env nicht auf einen anderen Issuer oder Client zeigt. Issuer und
+Client-ID deshalb immer mit in der Env setzen: Nur dann ist das Secret an diesen Client gebunden. Das
+Helm-Chart verlangt `oidc.issuer` und `oidc.clientId`, sobald `oidc.clientSecretSecret` gesetzt ist, auch ohne
+`auth.mode: oidc`.
 
 Der Issuer muss exakt dem `iss` der v2.0-Tokens entsprechen (Tenant-ID, Suffix `/v2.0`).
 
